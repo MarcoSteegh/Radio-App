@@ -6,6 +6,27 @@ type MockApiOptions = {
   searchResults?: StationFixture[]
 }
 
+/** One second of silence so the audio element never reaches Vite's dev proxy. */
+const SILENT_WAV = (() => {
+  const sampleRate = 8000
+  const dataLength = sampleRate * 2
+  const buffer = Buffer.alloc(44 + dataLength)
+  buffer.write('RIFF', 0)
+  buffer.writeUInt32LE(36 + dataLength, 4)
+  buffer.write('WAVE', 8)
+  buffer.write('fmt ', 12)
+  buffer.writeUInt32LE(16, 16)
+  buffer.writeUInt16LE(1, 20)
+  buffer.writeUInt16LE(1, 22)
+  buffer.writeUInt32LE(sampleRate, 24)
+  buffer.writeUInt32LE(sampleRate * 2, 28)
+  buffer.writeUInt16LE(2, 32)
+  buffer.writeUInt16LE(16, 34)
+  buffer.write('data', 36)
+  buffer.writeUInt32LE(dataLength, 40)
+  return buffer
+})()
+
 export async function mockRadioBrowserApi(page: Page, options: MockApiOptions = {}) {
   const stations = options.stations ?? playableStations
   const searchResults = options.searchResults ?? stations
@@ -99,6 +120,14 @@ export async function mockRadioBrowserApi(page: Page, options: MockApiOptions = 
       status: 200,
       contentType: 'image/png',
       body: Buffer.alloc(1),
+    })
+  })
+
+  await page.route('**/api/audio-proxy**', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'audio/wav',
+      body: SILENT_WAV,
     })
   })
 

@@ -6,12 +6,14 @@ import { pool } from './db.js'
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
 async function getAppliedMigrations() {
-  try {
-    const [rows] = await pool.query('SELECT version FROM schema_migrations ORDER BY version')
-    return new Set(rows.map((r) => r.version))
-  } catch {
-    return new Set()
-  }
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      version VARCHAR(50) NOT NULL PRIMARY KEY,
+      applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `)
+  const [rows] = await pool.query('SELECT version FROM schema_migrations ORDER BY version')
+  return new Set(rows.map((r) => r.version))
 }
 
 async function loadMigrations() {

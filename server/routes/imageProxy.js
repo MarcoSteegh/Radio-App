@@ -3,6 +3,14 @@ import net from 'node:net'
 import { sendApiError, normalizeText, isPrivateIp } from '../middleware/helpers.js'
 
 const IMAGE_PROXY_BLOCK_LOG_TTL_MS = 60000
+const MAX_IMAGE_REDIRECTS = 3
+const ALLOWED_IMAGE_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+  'image/avif',
+])
 
 export function createImageProxy({
   imageProxyCache,
@@ -102,6 +110,67 @@ export function createImageProxy({
     return { ok: true }
   }
 
+  async function fetchValidatedImage(targetUrl, signal) {
+    let currentUrl = targetUrl
+
+    for (let hop = 0; hop <= MAX_IMAGE_REDIRECTS; hop += 1) {
+      const validation = await validateImageProxyTarget(currentUrl)
+      if (!validation.ok) {
+        logBlockedImageProxyTarget(currentUrl, validation.code)
+        return { error: { status: 403, code: validation.code, message: validation.message } }
+      }
+
+      const response = await fetch(currentUrl, {
+        signal,
+        redirect: 'manual',
+        headers: {
+          'User-Agent': 'WorldRadioExplorer/1.0',
+        },
+      })
+
+      const location = response.headers.get('location')
+      if (response.status >= 300 && response.status < 400 && location) {
+        if (hop === MAX_IMAGE_REDIRECTS) {
+          return {
+            error: {
+              status: 502,
+              code: 'TOO_MANY_REDIRECTS',
+              message: 'Image upstream redirected too many times.',
+            },
+          }
+        }
+
+        let nextUrl
+        try {
+          nextUrl = new URL(location, currentUrl)
+        } catch {
+          return {
+            error: { status: 502, code: 'INVALID_REDIRECT', message: 'Invalid redirect target.' },
+          }
+        }
+
+        if (nextUrl.protocol !== 'http:' && nextUrl.protocol !== 'https:') {
+          return {
+            error: { status: 403, code: 'TARGET_FORBIDDEN', message: 'Only http and https protocols are allowed.' },
+          }
+        }
+
+        currentUrl = nextUrl
+        continue
+      }
+
+      return { response }
+    }
+
+    return {
+      error: {
+        status: 502,
+        code: 'TOO_MANY_REDIRECTS',
+        message: 'Image upstream redirected too many times.',
+      },
+    }
+  }
+
   function evictExpiredImageCache(now) {
     for (const [key, value] of imageProxyCache.entries()) {
       if (value.expiresAt <= now) {
@@ -147,13 +216,6 @@ export function createImageProxy({
       return
     }
 
-    const targetValidation = await validateImageProxyTarget(targetUrl)
-    if (!targetValidation.ok) {
-      logBlockedImageProxyTarget(targetUrl, targetValidation.code)
-      sendApiError(res, 403, targetValidation.code, targetValidation.message)
-      return
-    }
-
     const now = Date.now()
 
     evictExpiredImageCache(now)
@@ -171,22 +233,22 @@ export function createImageProxy({
     const timeoutId = setTimeout(() => controller.abort(), 7000)
 
     try {
-      const response = await fetch(targetUrl, {
-        signal: controller.signal,
-        redirect: 'follow',
-        headers: {
-          'User-Agent': 'WorldRadioExplorer/1.0',
-        },
-      })
+      const fetched = await fetchValidatedImage(targetUrl, controller.signal)
+      if (fetched.error) {
+        sendApiError(res, fetched.error.status, fetched.error.code, fetched.error.message)
+        return
+      }
 
+      const response = fetched.response
       if (!response.ok) {
         sendApiError(res, 502, 'UPSTREAM_ERROR', `Image upstream responded with ${response.status}.`)
         return
       }
 
       const contentType = response.headers.get('content-type') ?? ''
-      if (!contentType.toLowerCase().startsWith('image/')) {
-        sendApiError(res, 415, 'UNSUPPORTED_MEDIA_TYPE', 'Upstream resource is not an image.')
+      const normalizedContentType = contentType.split(';')[0].trim().toLowerCase()
+      if (!ALLOWED_IMAGE_TYPES.has(normalizedContentType)) {
+        sendApiError(res, 415, 'UNSUPPORTED_MEDIA_TYPE', 'Upstream resource is not a supported raster image.')
         return
       }
 

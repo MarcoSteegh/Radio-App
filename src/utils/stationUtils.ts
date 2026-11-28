@@ -1,6 +1,6 @@
 import type { Station } from '../types/station'
 
-export function isStation(value: unknown): value is Record<string, unknown> {
+function isStation(value: unknown): value is Record<string, unknown> {
   if (!value || typeof value !== 'object') {
     return false
   }
@@ -8,7 +8,7 @@ export function isStation(value: unknown): value is Record<string, unknown> {
   return true
 }
 
-export function toNullableNumber(value: unknown): number | null {
+function toNullableNumber(value: unknown): number | null {
   if (value === null || value === undefined || value === '') {
     return null
   }
@@ -25,7 +25,7 @@ export function toNullableNumber(value: unknown): number | null {
   return null
 }
 
-export function toNumberWithDefault(value: unknown, fallback: number): number {
+function toNumberWithDefault(value: unknown, fallback: number): number {
   if (typeof value === 'number' && Number.isFinite(value)) {
     return value
   }
@@ -72,7 +72,12 @@ export function sanitizeStation(value: unknown): Station | null {
     lastcheckok: toNumberWithDefault(value.lastcheckok, 1),
     geo_lat: toNullableNumber(value.geo_lat),
     geo_long: toNullableNumber(value.geo_long),
+    ...(value.isFallback === true ? { isFallback: true } : {}),
   }
+}
+
+export function isFallbackStation(station: Station): boolean {
+  return station.isFallback === true || station.stationuuid.startsWith('fallback-')
 }
 
 export function dedupeStationsByUuid(stations: Station[]): Station[] {
@@ -125,7 +130,9 @@ export function findFallbackStation(failed: Station, candidates: Station[]): Sta
   if (available.length === 0) return null
 
   const failedTags = new Set(failed.tags.toLowerCase().split(',').map((t) => t.trim()).filter(Boolean))
-  const hasGeo = failed.geo_lat != null && failed.geo_long != null
+  const failedLat = failed.geo_lat
+  const failedLong = failed.geo_long
+  const hasGeo = failedLat != null && failedLong != null
   let bestScore = -Infinity
   let best = available[0]
 
@@ -143,7 +150,7 @@ export function findFallbackStation(failed: Station, candidates: Station[]): Sta
     }
 
     if (hasGeo && candidate.geo_lat != null && candidate.geo_long != null) {
-      const dist = distanceInKm(failed.geo_lat, failed.geo_long, candidate.geo_lat, candidate.geo_long)
+      const dist = distanceInKm(failedLat, failedLong, candidate.geo_lat, candidate.geo_long)
       score -= dist / 500
     }
 

@@ -3,7 +3,6 @@ const OBSERVABILITY_DEFAULT_ENABLED = import.meta.env.DEV ? 'false' : 'true'
 const OBSERVABILITY_ENABLED =
   String(import.meta.env.VITE_OBSERVABILITY_ENABLED ?? OBSERVABILITY_DEFAULT_ENABLED).toLowerCase() === 'true'
 const SESSION_KEY = 'world-radio-explorer-observability-session-id'
-let observabilityTransportBlocked = false
 const pendingEvents: unknown[] = []
 let flushTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -41,7 +40,7 @@ function flushEvents() {
 }
 
 function postJson(path: string, payload: unknown) {
-  if (!OBSERVABILITY_ENABLED || observabilityTransportBlocked || !API_BASE_URL) {
+  if (!OBSERVABILITY_ENABLED || !API_BASE_URL) {
     return
   }
 
@@ -50,10 +49,7 @@ function postJson(path: string, payload: unknown) {
 
   if (navigator.sendBeacon) {
     const blob = new Blob([body], { type: 'application/json' })
-    const accepted = navigator.sendBeacon(url, blob)
-    if (!accepted) {
-      observabilityTransportBlocked = true
-    }
+    navigator.sendBeacon(url, blob)
     return
   }
 
@@ -65,8 +61,7 @@ function postJson(path: string, payload: unknown) {
     body,
     keepalive: true,
   }).catch(() => {
-    // Observability should never break user flows.
-    observabilityTransportBlocked = true
+    // Observability should never break user flows; the next batch will try again.
   })
 }
 
@@ -86,7 +81,7 @@ export function trackEvent(eventName: string, properties: Record<string, unknown
   }
 }
 
-export function trackError(params: {
+function trackError(params: {
   source: string
   message: string
   stack?: string

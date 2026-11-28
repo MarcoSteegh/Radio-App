@@ -18,7 +18,7 @@ type ChromeCastLike = {
   }
 }
 
-export type CastSdkState = {
+type CastSdkState = {
   isCastAvailable: boolean
   isCastLoading: boolean
   castError: string | null

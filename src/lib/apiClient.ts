@@ -46,12 +46,6 @@ export type AdminLoginResponse = {
   expiresAt: number
 }
 
-export type AdminAuthStatusResponse = {
-  authenticated: boolean
-  expiresAt?: number
-  reason?: string
-}
-
 export type ObservabilityEventCount = {
   event_name: string
   count: number
@@ -416,11 +410,6 @@ export async function fetchStations(params: {
   })
 }
 
-export async function fetchGeoCount(): Promise<number> {
-  const result = await request<{ count: number }>('/stations/geo-count')
-  return result.count ?? 0
-}
-
 export async function fetchGeoStations(params: { offset: number; limit: number }): Promise<Station[]> {
   return request<Station[]>('/stations/geo', {}, {
     offset: params.offset,
@@ -468,24 +457,6 @@ export async function updateAdminSubmission(params: {
   )
 }
 
-export async function fetchAdminSubmissionsCount(params: {
-  status?: 'pending' | 'approved' | 'all'
-}): Promise<number> {
-  const result = await request<{ count: number }>(
-    '/admin/submissions/count',
-    {},
-    {
-      status: params.status ?? 'pending',
-    },
-  )
-
-  return Number(result.count ?? 0)
-}
-
-export async function fetchAdminAuthStatus(): Promise<AdminAuthStatusResponse> {
-  return request<AdminAuthStatusResponse>('/admin/auth-status')
-}
-
 export async function loginAdmin(params: {
   username: string
   password: string
@@ -496,12 +467,6 @@ export async function loginAdmin(params: {
       username: params.username,
       password: params.password,
     },
-  })
-}
-
-export async function refreshAdminToken(): Promise<AdminLoginResponse> {
-  return request<AdminLoginResponse>('/admin/refresh', {
-    method: 'POST',
   })
 }
 

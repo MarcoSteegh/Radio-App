@@ -35,7 +35,7 @@ type ChromeCastLike = {
   }
 }
 
-export type CastSessionState = {
+type CastSessionState = {
   isCasting: boolean
   castDeviceName: string | null
   isAudioPlaying: boolean

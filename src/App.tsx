@@ -15,7 +15,7 @@ import { useSleepTimer } from './hooks/useSleepTimer'
 import { useStations } from './hooks/useStations'
 import { useToast } from './hooks/useToast'
 import { useI18n } from './lib/useI18n'
-import { distanceInKm, findFallbackStation, sanitizeStation } from './utils/stationUtils'
+import { distanceInKm, findFallbackStation, isFallbackStation, sanitizeStation } from './utils/stationUtils'
 import type { NearbyStation, Station } from './types/station'
 import './App.css'
 
@@ -47,7 +47,6 @@ function App() {
   const [{ country: countryFilter, language: languageFilter, tag: tagFilter }, setFilters] = useState(readStoredFilters)
   const [showAdmin, setShowAdmin] = useState(false)
   const [showSubmit, setShowSubmit] = useState(false)
-  const [isAudioPlaying, setIsAudioPlaying] = useState(false)
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     if (typeof window === 'undefined') return 'dark'
     const stored = window.localStorage.getItem('radio-theme')
@@ -62,30 +61,30 @@ function App() {
   const lastFailedStationRef = useRef<{ uuid: string; name: string } | null>(null)
   const playStationRef = useRef<(station: Station) => void>(() => {})
   const hasAutoSelectedRef = useRef(false)
+  const pendingAutoPlayRef = useRef<string | null>(null)
 
   const { toast, showToast, dismissToast } = useToast()
-  const { stations, mapStations, isLoading, error, listableStations, countryOptions, languageOptions, tagOptions, loadStations } = useStations()
+  const { stations, mapStations, isLoading, error, lastLoadedTerm, listableStations, countryOptions, languageOptions, tagOptions, loadStations, urlStationIdRef } = useStations()
   const { favoritesById, favoriteIdSet, favoriteStations, toggleFavorite, importFavorites, updateFavoritesFromStations } = useFavorites()
   const { userLocation, isLocating, locationError, locateUser } = useGeolocation()
   const { bluetoothDeviceName, bluetoothError, isBluetoothConnecting, connectBluetoothDevice } = useBluetooth()
-  const { isCastAvailable, isCasting, castDeviceName, castError, isCastLoading, connectGoogleHome, castToStation, refreshCastSession, setCastVolume, castPause, castPlay } = useCast(selectedStation)
-  const { offlineUntilById, clockTick, activeOfflineCount, offlineStations, markStationOffline, markStationHealthy, resetOfflineStations } = useOfflineStations(stations, favoritesById)
-  const { sleepEndsAt, activateSleepTimer } = useSleepTimer(clockTick)
+  const { isCastAvailable, isCasting, castDeviceName, castError, isCastLoading, isAudioPlaying, setIsAudioPlaying, connectGoogleHome, castToStation, refreshCastSession, setCastVolume, castPause, castPlay } = useCast(selectedStation)
+  const isCastActive = Boolean(castDeviceName)
+  const { offlineUntilById, activeOfflineCount, offlineStations, markStationOffline, markStationHealthy, resetOfflineStations } = useOfflineStations(stations, favoritesById)
+  const handleSleepTimerExpire = useCallback(() => setIsAudioPlaying(false), [setIsAudioPlaying])
+  const { sleepEndsAt, activateSleepTimer } = useSleepTimer(handleSleepTimerExpire)
   const { recentlyPlayed, addToRecentlyPlayed } = useRecentlyPlayed()
 
   // -- Derived state --------------------------------------------------------
 
   const dataStatus = useMemo<'live' | 'fallback'>(
-    () => (stations[0]?.stationuuid?.startsWith('fallback-') ? 'fallback' : 'live'),
+    () => (stations.some(isFallbackStation) ? 'fallback' : 'live'),
     [stations],
   )
 
   const healthyStations = useMemo(
-    () => listableStations.filter((s) => {
-      const offlineUntil = offlineUntilById[s.stationuuid]
-      return !offlineUntil || offlineUntil <= clockTick
-    }),
-    [clockTick, offlineUntilById, listableStations],
+    () => listableStations.filter((station) => !offlineUntilById[station.stationuuid]),
+    [offlineUntilById, listableStations],
   )
 
   const matchesActiveFilters = useCallback(
@@ -108,6 +107,20 @@ function App() {
     () => recentlyPlayed.filter(matchesActiveFilters),
     [matchesActiveFilters, recentlyPlayed],
   )
+
+  // The map follows the same country/language/tag/search state as the list.
+  const filteredMapStations = useMemo(() => {
+    const term = lastLoadedTerm.trim().toLowerCase()
+
+    return mapStations.filter((station) => {
+      if (offlineUntilById[station.stationuuid]) return false
+      if (!matchesActiveFilters(station)) return false
+      if (!term) return true
+
+      return [station.name, station.country, station.state, station.language, station.tags]
+        .some((value) => value.toLowerCase().includes(term))
+    })
+  }, [lastLoadedTerm, mapStations, matchesActiveFilters, offlineUntilById])
 
   const nearbyStations = useMemo<NearbyStation[]>(() => {
     if (!userLocation) return []
@@ -142,13 +155,12 @@ function App() {
         setSelectedFlyKey((k) => k + 1)
         addToRecentlyPlayed(fallback)
         playStationRef.current(fallback)
-        if (isCastAvailable && castDeviceName) void castToStation(fallback)
       } else {
         onFallbackExhausted()
       }
       return shouldToast
     },
-    [addToRecentlyPlayed, castDeviceName, castToStation, filteredStations, isCastAvailable, markStationOffline, onFallbackExhausted, showToast, t],
+    [addToRecentlyPlayed, filteredStations, markStationOffline, onFallbackExhausted, showToast, t],
   )
 
   const onFallbackTriggered = useCallback(
@@ -159,20 +171,34 @@ function App() {
     [showToast, t],
   )
 
-  const { audioRef, volume, setVolume: setLocalVolume, isBuffering, playStation, onAudioPlaying, onAudioPauseLike, onAudioError, onAudioWaiting, onAudioCanPlayThrough, ensureAudioContext } = useAudio(selectedStation, {
+  const { audioRef, volume, setVolume: setLocalVolume, isBuffering, autoPlayBlocked, playStation, onAudioPlaying, onAudioPauseLike, onAudioError, onAudioWaiting, onAudioCanPlayThrough, ensureAudioContext } = useAudio(selectedStation, {
     onStationOffline,
     onFallbackExhausted,
     onFallbackTriggered,
     filteredStations,
+    isCastActive,
     setIsAudioPlaying,
   })
+
+  // Local audio and Cast share one playback state; only the active sink is started.
+  const startPlayback = useCallback(
+    (station: Station) => {
+      if (isCastActive) {
+        audioRef.current?.pause()
+        void castToStation(station)
+        return
+      }
+      playStation(station)
+    },
+    [audioRef, castToStation, isCastActive, playStation],
+  )
 
   const setVolume = useCallback((v: number) => {
     setLocalVolume(v)
     setCastVolume(v)
   }, [setLocalVolume, setCastVolume])
 
-  useEffect(() => { playStationRef.current = playStation }, [playStation])
+  useEffect(() => { playStationRef.current = startPlayback }, [startPlayback])
 
   const onAudioCanPlay = useCallback(() => {
     if (!selectedStation) return
@@ -210,10 +236,9 @@ function App() {
       }
 
       addToRecentlyPlayed(station)
-      playStation(station)
-      if (isCastAvailable && castDeviceName) void castToStation(station)
+      startPlayback(station)
     },
-    [addToRecentlyPlayed, castDeviceName, castToStation, isCastAvailable, playStation, selectedStation, showToast, t],
+    [addToRecentlyPlayed, selectedStation, showToast, startPlayback, t],
   )
 
   const onSearch = useCallback(
@@ -259,10 +284,9 @@ function App() {
       }
       setSelectedStation(station)
       setSelectedFlyKey((k) => k + 1)
-      playStation(station)
-      if (isCastAvailable && castDeviceName) void castToStation(station)
+      startPlayback(station)
     },
-    [castDeviceName, castToStation, favoritesById, isCastAvailable, markStationHealthy, playStation, showToast, stations, t],
+    [favoritesById, markStationHealthy, showToast, startPlayback, stations, t],
   )
 
   const exportFavorites = useCallback(() => {
@@ -299,8 +323,32 @@ function App() {
   )
 
   const handleSleepTimer = useCallback(
-    (minutes: number) => { activateSleepTimer(minutes, audioRef, showToast) },
-    [activateSleepTimer, audioRef, showToast],
+    (minutes: number) => {
+      activateSleepTimer(minutes, audioRef, showToast, t('player.sleepTimerPaused'))
+    },
+    [activateSleepTimer, audioRef, showToast, t],
+  )
+
+  const retryPlayback = useCallback(() => {
+    if (!selectedStation) return
+    startPlayback(selectedStation)
+  }, [selectedStation, startPlayback])
+
+  const retryLoad = useCallback(() => {
+    void loadStations(query.trim())
+  }, [loadStations, query])
+
+  const toggleTheme = useCallback(() => setTheme((value) => (value === 'dark' ? 'light' : 'dark')), [])
+  const openSubmit = useCallback(() => setShowSubmit(true), [])
+  const toggleAdmin = useCallback(() => setShowAdmin((value) => !value), [])
+  const connectBluetooth = useCallback(() => { void connectBluetoothDevice() }, [connectBluetoothDevice])
+  const connectGoogleHomeWithToast = useCallback(() => { void connectGoogleHome(showToast) }, [connectGoogleHome, showToast])
+  const refreshCastSessionWithToast = useCallback(() => { refreshCastSession(showToast) }, [refreshCastSession, showToast])
+  const handleFilterChange = useCallback(
+    (patch: { country?: string; language?: string; tag?: string }) => {
+      setFilters((current) => ({ ...current, ...patch }))
+    },
+    [],
   )
 
   // -- Effects --------------------------------------------------------------
@@ -317,18 +365,34 @@ function App() {
 
   useEffect(() => {
     if (hasAutoSelectedRef.current || stations.length === 0) return
-    const initial = stations[0]
+
+    // Deep links (?station=<uuid>) win over the default first station.
+    const requestedId = urlStationIdRef.current
+    urlStationIdRef.current = null
+    const initial = (requestedId ? stations.find((station) => station.stationuuid === requestedId) : null) ?? stations[0]
     if (!initial) return
+
     hasAutoSelectedRef.current = true
-    // Initial auto-selection: startTransition moves setState out of the synchronous effect body
+    // Initial auto-selection: startTransition moves setState out of the synchronous effect body.
+    // Playback starts in the effect below, after the <audio> element has been committed.
     startTransition(() => {
       setSelectedStation(initial)
       setSelectedFlyKey((k) => k + 1)
       addToRecentlyPlayed(initial)
     })
-    playStation(initial)
-    if (isCastAvailable && castDeviceName) void castToStation(initial)
-  }, [addToRecentlyPlayed, castDeviceName, castToStation, isCastAvailable, playStation, stations])
+    if (!isFallbackStation(initial)) {
+      pendingAutoPlayRef.current = initial.stationuuid
+    }
+  }, [addToRecentlyPlayed, stations, urlStationIdRef])
+
+  useEffect(() => {
+    if (!selectedStation || pendingAutoPlayRef.current !== selectedStation.stationuuid) return
+    if (!audioRef.current && !isCastActive) return
+    pendingAutoPlayRef.current = null
+    startPlayback(selectedStation)
+  }, [audioRef, error, isCastActive, selectedStation, startPlayback])
+
+  const effectiveFallbackMessage = fallbackMessage ?? (dataStatus === 'fallback' ? t('status.fallbackData') : null)
 
   useEffect(() => {
     return () => {
@@ -352,7 +416,7 @@ function App() {
   return (
     <main className="app-shell" data-theme={theme}>
       <a href="#station-list" className="skip-link">
-        Ga naar stationlijst
+        {t('skipToContent')}
       </a>
 
       <header className="app-header" role="banner">
@@ -386,22 +450,22 @@ function App() {
           onResetFilters={resetFilters}
           onResetOfflineStations={resetOfflineStations}
           onLocateUser={locateUser}
-          onConnectBluetooth={() => void connectBluetoothDevice()}
-          onConnectGoogleHome={() => void connectGoogleHome(showToast)}
-          onRefreshCastSession={() => refreshCastSession(showToast)}
-          onShowSubmit={() => setShowSubmit(true)}
-          onToggleAdmin={() => setShowAdmin((v) => !v)}
-          onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-          onFilterChange={(patch) => setFilters((f) => ({ ...f, ...patch }))}
+          onConnectBluetooth={connectBluetooth}
+          onConnectGoogleHome={connectGoogleHomeWithToast}
+          onRefreshCastSession={refreshCastSessionWithToast}
+          onShowSubmit={openSubmit}
+          onToggleAdmin={toggleAdmin}
+          onToggleTheme={toggleTheme}
+          onFilterChange={handleFilterChange}
           locale={locale}
           onLocaleChange={setLocale}
         />
       </header>
 
-      <section className="content-grid" role="main" aria-label="Kaart en stations">
+      <section className="content-grid" role="main" aria-label={t('app.mapAndStations')}>
         <div className="map-wrap">
           <MapSection
-            mapStations={mapStations}
+            mapStations={filteredMapStations}
             selectedStation={selectedStation}
             selectedFlyKey={selectedFlyKey}
             userLocation={userLocation}
@@ -414,15 +478,18 @@ function App() {
             selectedStation={selectedStation}
             audioRef={audioRef}
             isAudioPlaying={isAudioPlaying}
+            isCastActive={isCastActive}
             isBuffering={isBuffering}
+            autoPlayBlocked={autoPlayBlocked}
             volume={volume}
             onVolumeChange={setVolume}
             sleepEndsAt={sleepEndsAt}
             favoriteIdSet={favoriteIdSet}
             filteredRecentlyPlayed={filteredRecentlyPlayed}
-            fallbackMessage={fallbackMessage}
+            fallbackMessage={effectiveFallbackMessage}
             recoveryMessage={recoveryMessage}
             error={error}
+            onRetryLoad={retryLoad}
             toast={toast}
             importInputRef={importInputRef}
             onToggleFavorite={toggleFavorite}
@@ -434,7 +501,7 @@ function App() {
             onPause={onAudioPauseLike}
             onError={onAudioError}
             onEnsureAudioContext={ensureAudioContext}
-            onSetIsAudioPlaying={setIsAudioPlaying}
+            onRetryPlayback={retryPlayback}
             onCastPause={castPause}
             onCastPlay={castPlay}
             onSleepTimer={handleSleepTimer}
@@ -462,12 +529,12 @@ function App() {
       </section>
 
       {showSubmit && (
-        <Suspense fallback={<div className="submit-overlay"><div className="submit-panel">Laden...</div></div>}>
+        <Suspense fallback={<div className="submit-overlay"><div className="submit-panel">{t('search.loading')}</div></div>}>
           <SubmitStation onClose={() => setShowSubmit(false)} />
         </Suspense>
       )}
       {showAdmin && (
-        <Suspense fallback={<div className="submit-overlay"><div className="submit-panel">Laden...</div></div>}>
+        <Suspense fallback={<div className="submit-overlay"><div className="submit-panel">{t('search.loading')}</div></div>}>
           <AdminSubmissions onClose={() => setShowAdmin(false)} />
         </Suspense>
       )}

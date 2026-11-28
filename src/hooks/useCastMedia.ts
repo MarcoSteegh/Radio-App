@@ -84,7 +84,7 @@ export async function loadMediaToSession(
   }
 }
 
-export type CastMediaActions = {
+type CastMediaActions = {
   castToStation: (station: Station) => Promise<boolean>
   setCastVolume: (level: number) => void
   castPause: () => void
@@ -138,8 +138,9 @@ export function useCastMedia(
     const mediaSession = session?.getMediaSession?.()
     if (mediaSession && typeof mediaSession.pause === 'function') {
       mediaSession.pause()
+      setIsAudioPlaying(false)
     }
-  }, [])
+  }, [setIsAudioPlaying])
 
   const castPlay = useCallback(() => {
     const castWindow = window as Window & ChromeCastLike
@@ -148,8 +149,9 @@ export function useCastMedia(
     const mediaSession = session?.getMediaSession?.()
     if (mediaSession && typeof mediaSession.play === 'function') {
       mediaSession.play()
+      setIsAudioPlaying(true)
     }
-  }, [])
+  }, [setIsAudioPlaying])
 
   return { castToStation, setCastVolume, castPause, castPlay }
 }

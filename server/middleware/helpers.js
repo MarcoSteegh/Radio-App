@@ -20,12 +20,28 @@ export function normalizeText(value, maxLength) {
   return String(value ?? '').trim().slice(0, maxLength)
 }
 
-export function getClientIdentifier(req) {
-  const forwardedFor = req.headers['x-forwarded-for']
-  if (typeof forwardedFor === 'string' && forwardedFor.trim()) {
-    return forwardedFor.split(',')[0].trim()
+export function parseEnvFlag(value) {
+  return ['true', '1', 'yes', 'on'].includes(String(value ?? '').trim().toLowerCase())
+}
+
+export function getClientIdentifier(req, options = {}) {
+  // Forwarded headers are client-controlled unless a trusted proxy is configured.
+  const trustForwardedFor = typeof options === 'boolean'
+    ? options
+    : options?.trustForwardedFor === true
+
+  if (trustForwardedFor) {
+    const forwardedFor = req?.headers?.['x-forwarded-for']
+    const firstValue = Array.isArray(forwardedFor)
+      ? forwardedFor[0]
+      : typeof forwardedFor === 'string'
+        ? forwardedFor.split(',')[0]
+        : ''
+    const clientId = String(firstValue ?? '').trim()
+    if (clientId) return clientId
   }
-  return req.ip ?? 'unknown'
+
+  return req?.ip ?? 'unknown'
 }
 
 export function parseCookies(req) {

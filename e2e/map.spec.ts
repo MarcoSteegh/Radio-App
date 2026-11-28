@@ -1,10 +1,9 @@
 import { test, expect } from '@playwright/test'
-import { mockAllApis } from './helpers/mockApi'
+import { clickStation, setupE2ePage } from './helpers/pageSetup'
 
 test.describe('Map', () => {
   test.beforeEach(async ({ page }) => {
-    await mockAllApis(page)
-    await page.goto('/')
+    await setupE2ePage(page)
   })
 
   test('map container renders', async ({ page }) => {
@@ -33,9 +32,7 @@ test.describe('Map', () => {
   })
 
   test('selecting a station shows its info', async ({ page }) => {
-    await expect(page.locator('button.station').nth(0)).toBeVisible({ timeout: 10000 })
-
-    await page.locator('button.station:has-text("Jazz NL")').click()
+    await clickStation(page, 'Jazz NL')
 
     await expect(page.locator('.now-playing h2')).toHaveText('Jazz NL')
   })

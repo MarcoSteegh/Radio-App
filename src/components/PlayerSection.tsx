@@ -7,7 +7,9 @@ type PlayerSectionProps = {
   selectedStation: Station | null
   audioRef: RefObject<HTMLAudioElement | null>
   isAudioPlaying: boolean
+  isCastActive: boolean
   isBuffering: boolean
+  autoPlayBlocked: boolean
   volume: number
   onVolumeChange: (v: number) => void
   sleepEndsAt: number | null
@@ -16,6 +18,7 @@ type PlayerSectionProps = {
   fallbackMessage: string | null
   recoveryMessage: string | null
   error: string | null
+  onRetryLoad: () => void
   toast: Toast | null
   importInputRef: RefObject<HTMLInputElement | null>
   onToggleFavorite: (station: Station) => void
@@ -27,7 +30,7 @@ type PlayerSectionProps = {
   onPause: () => void
   onError: () => void
   onEnsureAudioContext: () => void
-  onSetIsAudioPlaying: (playing: boolean) => void
+  onRetryPlayback: () => void
   onCastPause: () => void
   onCastPlay: () => void
   onSleepTimer: (minutes: number) => void
@@ -41,7 +44,9 @@ function PlayerSection({
   selectedStation,
   audioRef,
   isAudioPlaying,
+  isCastActive,
   isBuffering,
+  autoPlayBlocked,
   volume,
   onVolumeChange,
   sleepEndsAt,
@@ -50,6 +55,7 @@ function PlayerSection({
   fallbackMessage,
   recoveryMessage,
   error,
+  onRetryLoad,
   toast,
   importInputRef,
   onToggleFavorite,
@@ -61,7 +67,7 @@ function PlayerSection({
   onPause,
   onError,
   onEnsureAudioContext,
-  onSetIsAudioPlaying,
+  onRetryPlayback,
   onCastPause,
   onCastPlay,
   onSleepTimer,
@@ -84,17 +90,21 @@ function PlayerSection({
   }, [onError])
 
   const togglePlayback = () => {
+    if (isCastActive) {
+      if (isAudioPlaying) onCastPause()
+      else onCastPlay()
+      return
+    }
+
     const audio = audioRef.current
     if (!audio) return
     if (isAudioPlaying) {
       audio.pause()
-      onCastPause()
       setIsConnecting(false)
     } else {
       setIsConnecting(true)
       onEnsureAudioContext()
       audio.play().catch(() => setIsConnecting(false))
-      onCastPlay()
     }
   }
 
@@ -102,7 +112,14 @@ function PlayerSection({
 
   return (
     <>
-      {error && <p className="error">{error}</p>}
+      {error && (
+        <p className="error" role="alert">
+          {error}{' '}
+          <button type="button" className="mini-action" onClick={onRetryLoad}>
+            {t('error.retry')}
+          </button>
+        </p>
+      )}
 
       {toast ? (
         <div className={`toast toast-${toast.tone}`} role="status" aria-live="polite">
@@ -137,7 +154,7 @@ function PlayerSection({
         />
       </div>
 
-      {!error && selectedStation ? (
+      {selectedStation ? (
         <>
           <div className="now-playing">
             <p className="eyebrow">{t('player.nowPlaying')}</p>
@@ -150,6 +167,14 @@ function PlayerSection({
               <p className="connecting-indicator" role="status" aria-live="polite">
                 {t('player.connecting')}...
               </p>
+            )}
+            {autoPlayBlocked && !showConnecting && !isCastActive && (
+              <div className="autoplay-prompt" role="status">
+                <p>{t('player.autoPlayBlocked')}</p>
+                <button type="button" className="mini-action" onClick={onRetryPlayback}>
+                  {t('player.startPlayback')}
+                </button>
+              </div>
             )}
             <p className="meta">
               {selectedStation.language || t('player.unknownLanguage')} · {selectedStation.tags || t('player.unknownTags')}
@@ -169,7 +194,6 @@ function PlayerSection({
             onError={onStreamError}
             onCanPlay={onCanPlay}
             onPlaying={onStreamPlaying}
-            onPlay={() => onSetIsAudioPlaying(true)}
             onPause={onPause}
             onWaiting={onWaiting}
             onCanPlayThrough={onCanPlayThrough}
@@ -220,7 +244,7 @@ function PlayerSection({
                 ))}
                 {sleepEndsAt && (
                   <button type="button" className="mini-action" onClick={() => onSleepTimer(0)}>
-                    Stop
+                    {t('player.stopSleepTimer')}
                   </button>
                 )}
               </div>
@@ -252,7 +276,9 @@ function PlayerSection({
                     type="button"
                     className="mini-action"
                     onClick={() => onToggleFavorite(station)}
-                    aria-label={favoriteIdSet.has(station.stationuuid) ? `Verwijder favoriet van ${station.name}` : `Voeg ${station.name} toe aan favorieten`}
+                    aria-label={favoriteIdSet.has(station.stationuuid)
+                      ? t('player.favoriteRemoveFor', { name: station.name })
+                      : t('player.favoriteAddFor', { name: station.name })}
                   >
                     {favoriteIdSet.has(station.stationuuid) ? '★' : '☆'}
                   </button>

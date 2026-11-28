@@ -4,7 +4,7 @@ import StationRow from './StationRow'
 import { useI18n } from '../lib/useI18n'
 import type { NearbyStation, Station } from '../types/station'
 
-type OfflineEntry = { station: Station; msRemaining: number; offlineUntil: number }
+type OfflineEntry = { station: Station; offlineUntil: number }
 
 type StationListProps = {
   isLoading: boolean
@@ -233,7 +233,7 @@ export default function StationList({
                       station={station}
                       isSelected={station.stationuuid === selectedStation?.stationuuid}
                       isFavorite={favoriteIdSet.has(station.stationuuid)}
-                      subtitle={`${station.country} · ${station.clickcount} plays`}
+                      subtitle={`${station.country} · ${t('list.plays', { count: String(station.clickcount) })}`}
                       onSelect={() => onSelectStation(station)}
                       onToggleFavorite={() => onToggleFavorite(station)}
                     />

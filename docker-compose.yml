@@ -2,10 +2,13 @@ services:
   db:
     image: mysql:8.0
     environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_PASSWORD:-radio}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD}
       MYSQL_DATABASE: ${MYSQL_DATABASE:-radio_app}
+      MYSQL_USER: ${MYSQL_USER:?Set MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD}
     ports:
-      - '3306:3306'
+      # Bound to loopback: the database should not be reachable from the network.
+      - '127.0.0.1:3306:3306'
     volumes:
       - db_data:/var/lib/mysql
     healthcheck:
@@ -19,19 +22,22 @@ services:
     ports:
       - '3000:3000'
     environment:
+      NODE_ENV: production
       API_PORT: '3000'
       API_HOST: '0.0.0.0'
-      API_CORS_ORIGIN: 'http://localhost:5173'
+      API_CORS_ORIGIN: ${API_CORS_ORIGIN:?Set API_CORS_ORIGIN to your public frontend origin}
       MYSQL_HOST: db
       MYSQL_PORT: '3306'
-      MYSQL_USER: root
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-radio}
+      MYSQL_USER: ${MYSQL_USER:?Set MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD}
       MYSQL_DATABASE: ${MYSQL_DATABASE:-radio_app}
-      SERVICE_KEY: ${SERVICE_KEY:-}
-      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin}
-      ADMIN_TOKEN_SECRET: ${ADMIN_TOKEN_SECRET:-dev-secret}
+      SERVICE_KEY: ${SERVICE_KEY:?Set SERVICE_KEY}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:?Set ADMIN_USERNAME}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD}
+      ADMIN_TOKEN_SECRET: ${ADMIN_TOKEN_SECRET:?Set ADMIN_TOKEN_SECRET}
+      ADMIN_COOKIE_SECURE: 'true'
       SENTRY_DSN: ${SENTRY_DSN:-}
+      VITE_OBSERVABILITY_ENABLED: ${VITE_OBSERVABILITY_ENABLED:-true}
     depends_on:
       db:
         condition: service_healthy

@@ -96,14 +96,13 @@ function FilterPanel({
             <p className="subtitle">{t('app.subtitle')}</p>
           </div>
           <div className="toolbar-group">
-            <label htmlFor="locale-select" className="sr-only">{t('filter.language')}</label>
+            <label htmlFor="locale-select" className="sr-only">{t('filter.locale')}</label>
             <select
               id="locale-select"
               name="locale"
               className="locale-select"
               value={locale}
               onChange={(e) => onLocaleChange(e.target.value as Locale)}
-              aria-label="Locale"
             >
               <option value="nl">NL</option>
               <option value="en">EN</option>
@@ -111,7 +110,7 @@ function FilterPanel({
               <option value="fr">FR</option>
             </select>
             <button type="button" className="theme-toggle" onClick={onToggleTheme}>
-              {theme === 'dark' ? '☀️ Licht' : '🌙 Donker'}
+              {theme === 'dark' ? t('filter.themeLight') : t('filter.themeDark')}
             </button>
           </div>
         </div>
@@ -186,7 +185,7 @@ function FilterPanel({
           {castError ? <p className="helper error-text">{castError}</p> : null}
           {isCastLoading && !isCastAvailable ? <p className="helper">{t('status.castInit')}</p> : null}
           {activeOfflineCount > 0 ? (
-            <p className="helper">{activeOfflineCount} {t('status.offlineHidden')}</p>
+            <p className="helper">{t('status.offlineHidden', { count: String(activeOfflineCount) })}</p>
           ) : null}
           <p className={`helper ${dataStatus === 'fallback' ? 'error-text' : ''}`}>
             {dataStatus === 'fallback' ? t('status.fallbackData') : t('status.liveData')}

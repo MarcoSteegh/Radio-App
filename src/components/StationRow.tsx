@@ -39,7 +39,7 @@ function StationRow({
           <small>{subtitle ?? station.country}</small>
           {offlineUntil != null && onRestore ? (
             <small>
-              {station.country} · opnieuw over{' '}
+              {station.country} · {t('list.retryIn')}{' '}
               <OfflineCountdown
                 offlineUntil={offlineUntil}
                 onExpire={onRestore}
@@ -53,7 +53,9 @@ function StationRow({
           type="button"
           className="mini-action"
           onClick={onToggleFavorite}
-          aria-label={isFavorite ? `${t('player.favoriteRemove')} ${station.name}` : `${t('player.favoriteAdd')} ${station.name}`}
+          aria-label={isFavorite
+            ? t('player.favoriteRemoveFor', { name: station.name })
+            : t('player.favoriteAddFor', { name: station.name })}
         >
           {isFavorite ? '★' : '☆'}
         </button>
@@ -63,7 +65,7 @@ function StationRow({
           type="button"
           className="mini-action"
           onClick={onRestore}
-          aria-label={`${t('list.restore')} ${station.name}`}
+          aria-label={t('list.restoreFor', { name: station.name })}
         >
           ↺
         </button>

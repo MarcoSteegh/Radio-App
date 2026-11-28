@@ -27,19 +27,19 @@ function sanitizeObservabilityProps(input) {
   return result
 }
 
+const MAX_EVENT_BATCH_SIZE = 20
+
 export function createObservabilityRoutes() {
-  async function ingestEvent(req, res) {
-    const body = req.body ?? {}
-    const eventName = normalizeText(body.eventName, 80)
-    const sessionId = normalizeText(body.sessionId, 120)
-    const page = normalizeText(body.page, 200)
-    const occurredAtRaw = Number(body.occurredAt)
+  async function insertEvent(body) {
+    const eventName = normalizeText(body?.eventName, 80)
+    const sessionId = normalizeText(body?.sessionId, 120)
+    const page = normalizeText(body?.page, 200)
+    const occurredAtRaw = Number(body?.occurredAt)
     const occurredAtMs = Number.isFinite(occurredAtRaw) ? occurredAtRaw : Date.now()
-    const properties = sanitizeObservabilityProps(body.properties)
+    const properties = sanitizeObservabilityProps(body?.properties)
 
     if (!eventName || !sessionId) {
-      sendApiError(res, 400, 'INVALID_PAYLOAD', 'eventName and sessionId are required.')
-      return
+      return false
     }
 
     try {
@@ -59,11 +59,36 @@ export function createObservabilityRoutes() {
           properties_json: JSON.stringify(properties),
         },
       )
-
-      res.status(202).json({ accepted: true })
+      return true
     } catch {
-      sendApiError(res, 500, 'INTERNAL_ERROR', 'Failed to record analytics event.')
+      return false
     }
+  }
+
+  async function ingestEvent(req, res) {
+    const payload = req.body ?? {}
+    const events = Array.isArray(payload)
+      ? payload
+      : Array.isArray(payload.events)
+        ? payload.events.slice(0, MAX_EVENT_BATCH_SIZE)
+        : [payload]
+
+    if (events.length === 0) {
+      sendApiError(res, 400, 'INVALID_PAYLOAD', 'At least one event is required.')
+      return
+    }
+
+    let accepted = 0
+    for (const event of events) {
+      if (await insertEvent(event)) accepted += 1
+    }
+
+    if (accepted === 0) {
+      sendApiError(res, 400, 'INVALID_PAYLOAD', 'eventName and sessionId are required.')
+      return
+    }
+
+    res.status(202).json({ accepted })
   }
 
   async function ingestError(req, res) {

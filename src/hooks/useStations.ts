@@ -61,6 +61,7 @@ export function useStations() {
   const activeRequestIdRef = useRef(0)
   const activeControllerRef = useRef<AbortController | null>(null)
   const isLoadingRef = useRef(false)
+  const stationsLengthRef = useRef(0)
   const urlStationIdRef = useRef<string | null>(
     new URLSearchParams(window.location.search).get('station'),
   )
@@ -68,6 +69,10 @@ export function useStations() {
   useEffect(() => {
     isLoadingRef.current = isLoading
   }, [isLoading])
+
+  useEffect(() => {
+    stationsLengthRef.current = stations.length
+  }, [stations.length])
 
   const loadStations = useCallback(async (term: string, options: LoadOptions = {}) => {
     const { silent = false } = options
@@ -118,9 +123,6 @@ export function useStations() {
       }
 
       setStations(uniqueCleaned)
-      if (urlStationIdRef.current) {
-        urlStationIdRef.current = null
-      }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
         return
@@ -133,7 +135,7 @@ export function useStations() {
       if (!silent) {
         setError(getApiErrorUserMessage(err, 'station_search'))
       }
-      if (!silent && stations.length === 0) {
+      if (!silent && stationsLengthRef.current === 0) {
         setStations(fallbackStations)
       }
 
@@ -150,7 +152,7 @@ export function useStations() {
         setIsLoading(false)
       }
     }
-  }, [stations.length])
+  }, [])
 
   useEffect(() => {
     return () => {

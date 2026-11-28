@@ -32,7 +32,7 @@ function validateSubmissionPayload(body) {
   }
 }
 
-export function createSubmissionRoutes() {
+export function createSubmissionRoutes({ trustForwardedFor = false } = {}) {
   async function submitStation(req, res) {
     const validation = validateSubmissionPayload(req.body ?? {})
     if (!validation.ok) {
@@ -79,7 +79,7 @@ export function createSubmissionRoutes() {
   return { submitStation }
 }
 
-export function createAdminSubmissionRoutes() {
+export function createAdminSubmissionRoutes({ trustForwardedFor = false } = {}) {
   async function getSubmissions(req, res) {
     const status = typeof req.query.status === 'string' ? req.query.status : 'pending'
     if (!['pending', 'approved', 'all'].includes(status)) {
@@ -197,7 +197,7 @@ export function createAdminSubmissionRoutes() {
       const adminUsername = normalizeText(req.adminAuth?.payload?.sub ?? 'admin', 120)
       const userAgentHeader = req.headers['user-agent']
       const userAgent = normalizeText(Array.isArray(userAgentHeader) ? userAgentHeader[0] : userAgentHeader, 255)
-      const requestIp = normalizeText(getClientIdentifier(req), 120)
+      const requestIp = normalizeText(getClientIdentifier(req, { trustForwardedFor }), 120)
 
       await pool.query(
         `

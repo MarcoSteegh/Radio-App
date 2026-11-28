@@ -33,6 +33,20 @@ function FlyToUserLocation({ location }: { location: { lat: number; lng: number 
   return null
 }
 
+type PositionedStation = Station & { geo_lat: number; geo_long: number }
+
+type MarkerEntry = {
+  marker: L.Marker
+  station: PositionedStation
+}
+
+function stationPopupContent(station: Station): string {
+  const safeName = escapeHtml(station.name)
+  const safeCountry = escapeHtml(station.country)
+  const safeState = escapeHtml(station.state)
+  return `<strong>${safeName}</strong><div>${safeCountry}${safeState ? `, ${safeState}` : ''}</div>`
+}
+
 function MarkerClusterLayer({
   stations,
   onStationClick,
@@ -42,81 +56,94 @@ function MarkerClusterLayer({
 }) {
   const map = useMap()
   const clusterRef = useRef<L.MarkerClusterGroup | null>(null)
-  const stationsRef = useRef<Station[]>([])
+  const markersRef = useRef<Map<string, MarkerEntry>>(new Map())
+  const stationsByIdRef = useRef<Map<string, PositionedStation>>(new Map())
   const callbackRef = useRef(onStationClick)
   useEffect(() => { callbackRef.current = onStationClick })
 
+  // The cluster belongs to the map instance, not to the station list.
   useEffect(() => {
-    if (!clusterRef.current) {
-      const clusterGroup = L.markerClusterGroup({
-        chunkedLoading: true,
-        maxClusterRadius: 50,
-        spiderfyOnMaxZoom: true,
-        showCoverageOnHover: false,
-        iconCreateFunction: (cluster) => {
-          const count = cluster.getChildCount()
-          let sizeClass = 'cluster-sm'
-          let size = 36
-          if (count > 100) { sizeClass = 'cluster-lg'; size = 52 }
-          else if (count > 20) { sizeClass = 'cluster-md'; size = 44 }
-          return L.divIcon({
-            html: `<div class="cluster-icon ${sizeClass}">${count}</div>`,
-            className: '',
-            iconSize: L.point(size, size),
-          })
-        },
-      })
-      map.addLayer(clusterGroup)
-      clusterRef.current = clusterGroup
-    }
-
-    const clusterGroup = clusterRef.current
-    const prevStations = stationsRef.current
-    const prevIds = new Set(prevStations.map((s) => s.stationuuid))
-    const nextIds = new Set(stations.map((s) => s.stationuuid))
-
-    for (const station of prevStations) {
-      if (!nextIds.has(station.stationuuid)) {
-        clusterGroup.eachLayer((layer) => {
-          const marker = layer as L.Marker
-          if (marker.getLatLng) {
-            const latLng = marker.getLatLng()
-            if (latLng.lat === station.geo_lat && latLng.lng === station.geo_long) {
-              clusterGroup.removeLayer(marker)
-            }
-          }
+    const clusterGroup = L.markerClusterGroup({
+      chunkedLoading: true,
+      maxClusterRadius: 50,
+      spiderfyOnMaxZoom: true,
+      showCoverageOnHover: false,
+      iconCreateFunction: (cluster) => {
+        const count = cluster.getChildCount()
+        let sizeClass = 'cluster-sm'
+        let size = 36
+        if (count > 100) { sizeClass = 'cluster-lg'; size = 52 }
+        else if (count > 20) { sizeClass = 'cluster-md'; size = 44 }
+        return L.divIcon({
+          html: `<div class="cluster-icon ${sizeClass}">${count}</div>`,
+          className: '',
+          iconSize: L.point(size, size),
         })
-      }
+      },
+    })
+    map.addLayer(clusterGroup)
+    clusterRef.current = clusterGroup
+    const markers = markersRef.current
+    const stationsById = stationsByIdRef.current
+
+    return () => {
+      map.removeLayer(clusterGroup)
+      clusterRef.current = null
+      markers.clear()
+      stationsById.clear()
+    }
+  }, [map])
+
+  // Reconcile markers by station UUID; never tear down the cluster on filter changes.
+  useEffect(() => {
+    const clusterGroup = clusterRef.current
+    if (!clusterGroup) return
+
+    const nextById = new Map<string, PositionedStation>()
+    for (const station of stations) {
+      const { geo_lat, geo_long } = station
+      if (geo_lat === null || geo_long === null) continue
+      nextById.set(station.stationuuid, { ...station, geo_lat, geo_long })
+    }
+    stationsByIdRef.current = nextById
+
+    for (const [stationId, entry] of markersRef.current) {
+      if (nextById.has(stationId)) continue
+      clusterGroup.removeLayer(entry.marker)
+      markersRef.current.delete(stationId)
     }
 
-    for (const station of stations) {
-      if (prevIds.has(station.stationuuid)) continue
-      if (station.geo_lat === null || station.geo_long === null) continue
+    for (const [stationId, station] of nextById) {
+      const nextContent = stationPopupContent(station)
+      const existing = markersRef.current.get(stationId)
+
+      if (existing) {
+        const latLng = L.latLng(station.geo_lat, station.geo_long)
+        if (!existing.marker.getLatLng().equals(latLng)) {
+          existing.marker.setLatLng(latLng)
+        }
+        existing.station = station
+        existing.marker.setPopupContent(nextContent)
+        existing.marker.setTooltipContent(nextContent)
+        continue
+      }
+
       const icon = L.divIcon({
         html: '<div class="station-dot"></div>',
         className: '',
         iconSize: L.point(10, 10),
       })
       const marker = L.marker([station.geo_lat, station.geo_long], { icon })
-      const safeName = escapeHtml(station.name)
-      const safeCountry = escapeHtml(station.country)
-      const safeState = escapeHtml(station.state)
-      const popupContent = `<strong>${safeName}</strong><div>${safeCountry}${safeState ? `, ${safeState}` : ''}</div>`
-      marker.bindPopup(popupContent)
-      marker.bindTooltip(popupContent, { direction: 'top', offset: L.point(0, -8) })
-      marker.on('click', () => callbackRef.current?.(station))
+      marker.bindPopup(nextContent)
+      marker.bindTooltip(nextContent, { direction: 'top', offset: L.point(0, -8) })
+      marker.on('click', () => {
+        const current = stationsByIdRef.current.get(stationId)
+        if (current) callbackRef.current?.(current)
+      })
       clusterGroup.addLayer(marker)
+      markersRef.current.set(stationId, { marker, station })
     }
-
-    stationsRef.current = stations
-
-    return () => {
-      if (clusterRef.current) {
-        map.removeLayer(clusterRef.current)
-        clusterRef.current = null
-      }
-    }
-  }, [map, stations])
+  }, [stations])
 
   return null
 }

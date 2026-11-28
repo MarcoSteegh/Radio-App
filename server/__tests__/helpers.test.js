@@ -5,6 +5,7 @@ import {
   parseLimit,
   normalizeText,
   getClientIdentifier,
+  parseEnvFlag,
   parseCookies,
   isPrivateIpv4,
   isPrivateIpv6,
@@ -63,9 +64,21 @@ describe('normalizeText', () => {
 })
 
 describe('getClientIdentifier', () => {
-  it('uses x-forwarded-for first entry', () => {
+  it('uses the first x-forwarded-for entry when explicitly trusted', () => {
     const req = { headers: { 'x-forwarded-for': '1.2.3.4, 5.6.7.8' }, ip: '127.0.0.1' }
-    expect(getClientIdentifier(req)).toBe('1.2.3.4')
+    expect(getClientIdentifier(req, { trustForwardedFor: true })).toBe('1.2.3.4')
+    expect(getClientIdentifier(req, true)).toBe('1.2.3.4')
+  })
+
+  it('ignores a spoofed x-forwarded-for header by default', () => {
+    const req = { headers: { 'x-forwarded-for': '1.2.3.4, 5.6.7.8' }, ip: '203.0.113.10' }
+    expect(getClientIdentifier(req)).toBe('203.0.113.10')
+    expect(getClientIdentifier(req, { trustForwardedFor: false })).toBe('203.0.113.10')
+  })
+
+  it('falls back to req.ip when trusted header is empty', () => {
+    const req = { headers: { 'x-forwarded-for': ' , ' }, ip: '10.0.0.1' }
+    expect(getClientIdentifier(req, { trustForwardedFor: true })).toBe('10.0.0.1')
   })
 
   it('falls back to req.ip', () => {
@@ -76,6 +89,20 @@ describe('getClientIdentifier', () => {
   it('returns unknown if no ip', () => {
     const req = { headers: {} }
     expect(getClientIdentifier(req)).toBe('unknown')
+  })
+})
+
+describe('parseEnvFlag', () => {
+  it('accepts common truthy values', () => {
+    for (const value of ['true', 'TRUE', '1', 'yes', 'on', ' true ']) {
+      expect(parseEnvFlag(value)).toBe(true)
+    }
+  })
+
+  it('defaults to false for missing or other values', () => {
+    for (const value of [undefined, '', 'false', '0', 'no', 'off', 'perhaps']) {
+      expect(parseEnvFlag(value)).toBe(false)
+    }
   })
 })
 

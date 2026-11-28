@@ -15,6 +15,7 @@ export const fallbackStations: Station[] = [
     lastcheckok: 1,
     geo_lat: 52.37,
     geo_long: 4.9,
+    isFallback: true,
   },
   {
     stationuuid: 'fallback-pop-be',
@@ -30,6 +31,7 @@ export const fallbackStations: Station[] = [
     lastcheckok: 1,
     geo_lat: 50.85,
     geo_long: 4.35,
+    isFallback: true,
   },
   {
     stationuuid: 'fallback-talk-us',
@@ -45,5 +47,6 @@ export const fallbackStations: Station[] = [
     lastcheckok: 1,
     geo_lat: null,
     geo_long: null,
+    isFallback: true,
   },
 ]

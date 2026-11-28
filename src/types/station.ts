@@ -12,6 +12,7 @@ export type Station = {
   lastcheckok: number
   geo_lat: number | null
   geo_long: number | null
+  isFallback?: boolean
 }
 
 export type NearbyStation = Station & { distanceKm: number }

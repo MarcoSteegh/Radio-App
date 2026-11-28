@@ -15,6 +15,7 @@ dist-ssr
 # Test artifacts
 test-output.txt
 vitest-results.json
+test-results-e2e/
 .env
 .env.*
 !.env.example

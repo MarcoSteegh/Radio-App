@@ -1,7 +1,7 @@
 import { createContext } from 'react'
 import type { Locale } from './i18n'
 
-export type I18nContextValue = {
+type I18nContextValue = {
   locale: Locale
   setLocale: (l: Locale) => void
   t: (key: string, vars?: Record<string, string>) => string

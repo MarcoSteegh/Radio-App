@@ -1,8 +1,15 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 
-export function useSleepTimer(clockTick: number) {
+type ToastFn = (text: string, tone: 'info' | 'success' | 'error') => void
+
+export function useSleepTimer(onExpire?: () => void) {
   const [sleepEndsAt, setSleepEndsAt] = useState<number | null>(null)
   const sleepTimerRef = useRef<number | null>(null)
+  const onExpireRef = useRef(onExpire)
+
+  useEffect(() => {
+    onExpireRef.current = onExpire
+  }, [onExpire])
 
   useEffect(() => {
     return () => {
@@ -12,7 +19,12 @@ export function useSleepTimer(clockTick: number) {
     }
   }, [])
 
-  const activateSleepTimer = useCallback((minutes: number, audioRef: React.RefObject<HTMLAudioElement | null>, showToast: (text: string, tone: 'info' | 'success' | 'error') => void) => {
+  const activateSleepTimer = useCallback((
+    minutes: number,
+    audioRef: React.RefObject<HTMLAudioElement | null>,
+    showToast: ToastFn,
+    expiredMessage: string,
+  ) => {
     if (sleepTimerRef.current !== null) {
       window.clearTimeout(sleepTimerRef.current)
       sleepTimerRef.current = null
@@ -23,16 +35,17 @@ export function useSleepTimer(clockTick: number) {
       return
     }
 
-    const endsAt = clockTick + minutes * 60 * 1000
-    setSleepEndsAt(endsAt)
+    const durationMs = minutes * 60 * 1000
+    setSleepEndsAt(Date.now() + durationMs)
 
     sleepTimerRef.current = window.setTimeout(() => {
       audioRef.current?.pause()
+      onExpireRef.current?.()
       setSleepEndsAt(null)
-      showToast('Sleep timer: audio gepauzeerd.', 'info')
+      showToast(expiredMessage, 'info')
       sleepTimerRef.current = null
-    }, minutes * 60 * 1000)
-  }, [clockTick])
+    }, durationMs)
+  }, [])
 
   return {
     sleepEndsAt,

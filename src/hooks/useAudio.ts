@@ -14,12 +14,14 @@ export function useAudio(
     onFallbackExhausted: () => void
     onFallbackTriggered: (from: Station, to: Station) => void
     filteredStations: Station[]
+    isCastActive: boolean
     setIsAudioPlaying: (playing: boolean) => void
   },
 ) {
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const [volume, setVolumeState] = useState(0.4)
   const [isBuffering, setIsBuffering] = useState(false)
+  const [autoPlayBlocked, setAutoPlayBlocked] = useState(false)
   const volumeRef = useRef(0.4)
   const didManualPlayRef = useRef(false)
   const playStartTrackedIdRef = useRef<string | null>(null)
@@ -96,7 +98,10 @@ export function useAudio(
 
   const onAudioPlaying = useCallback(() => {
     setIsBuffering(false)
-    optionsRef.current.setIsAudioPlaying(true)
+    setAutoPlayBlocked(false)
+    if (!optionsRef.current.isCastActive) {
+      optionsRef.current.setIsAudioPlaying(true)
+    }
     ensureAudioContext()
     const audio = audioRef.current
     if (audio && audio.volume !== volumeRef.current) {
@@ -136,7 +141,9 @@ export function useAudio(
 
   const onAudioPauseLike = useCallback(() => {
     setIsBuffering(false)
-    optionsRef.current.setIsAudioPlaying(false)
+    if (!optionsRef.current.isCastActive) {
+      optionsRef.current.setIsAudioPlaying(false)
+    }
     clearPlay3MinTimer()
   }, [clearPlay3MinTimer])
 
@@ -181,24 +188,36 @@ export function useAudio(
       console.error(err)
     }
 
-    history.replaceState({}, '', `?station=${station.stationuuid}`)
+    const nextUrl = new URL(window.location.href)
+    nextUrl.searchParams.set('station', station.stationuuid)
+    history.replaceState({}, '', `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`)
 
     const audio = audioRef.current
-    if (audio && station.url_resolved) {
-      didManualPlayRef.current = true
-      audio.pause()
-      audio.src = `/api/audio-proxy?url=${encodeURIComponent(station.url_resolved)}`
-      audio.volume = volumeRef.current
+    if (!audio || !station.url_resolved) {
+      setAutoPlayBlocked(false)
+      return
+    }
 
-      ensureAudioContext()
+    setAutoPlayBlocked(false)
+    didManualPlayRef.current = true
+    audio.pause()
+    audio.src = `/api/audio-proxy?url=${encodeURIComponent(station.url_resolved)}`
+    audio.volume = volumeRef.current
 
-      audio.load()
-      const playPromise = audio.play()
-      if (playPromise && typeof playPromise.catch === 'function') {
-        void playPromise.catch(() => {
-          didManualPlayRef.current = false
-        })
-      }
+    ensureAudioContext()
+
+    audio.load()
+    const playPromise = audio.play()
+    if (playPromise && typeof playPromise.catch === 'function') {
+      void playPromise.catch((err: unknown) => {
+        didManualPlayRef.current = false
+        if (!optionsRef.current.isCastActive) {
+          optionsRef.current.setIsAudioPlaying(false)
+        }
+        if (err instanceof DOMException && err.name === 'NotAllowedError') {
+          setAutoPlayBlocked(true)
+        }
+      })
     }
   }, [ensureAudioContext])
 
@@ -231,6 +250,7 @@ export function useAudio(
     volume,
     setVolume,
     isBuffering,
+    autoPlayBlocked,
     requestedStationRef,
     onAudioPlaying,
     onAudioPauseLike,

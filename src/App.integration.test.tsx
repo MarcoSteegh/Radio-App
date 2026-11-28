@@ -44,21 +44,47 @@ vi.mock('react-leaflet', () => ({
   Popup: ({ children }: { children?: ReactNode }) => <>{children}</>,
 }))
 
-vi.mock('leaflet', () => ({
-  default: {
-    markerClusterGroup: () => ({
-      addLayer: vi.fn(),
-      on: vi.fn(),
-    }),
-    marker: () => ({
-      on: vi.fn(),
-      bindPopup: vi.fn(),
-      bindTooltip: vi.fn(),
-    }),
-    divIcon: () => ({}),
-    point: (x: number, y: number) => ({ x, y }),
-  },
-}))
+vi.mock('leaflet', () => {
+  const toLatLng = (input: unknown) => {
+    if (Array.isArray(input)) {
+      return {
+        lat: input[0] as number,
+        lng: input[1] as number,
+        equals: (other: { lat: number; lng: number }) => other.lat === input[0] && other.lng === input[1],
+      }
+    }
+    const value = input as { lat: number; lng: number }
+    return {
+      ...value,
+      equals: (other: { lat: number; lng: number }) => other.lat === value.lat && other.lng === value.lng,
+    }
+  }
+
+  return {
+    default: {
+      markerClusterGroup: () => ({
+        addLayer: vi.fn(),
+        removeLayer: vi.fn(),
+        on: vi.fn(),
+      }),
+      marker: (position: unknown) => {
+        let current = toLatLng(position)
+        return {
+          on: vi.fn(),
+          bindPopup: vi.fn(),
+          bindTooltip: vi.fn(),
+          setPopupContent: vi.fn(),
+          setTooltipContent: vi.fn(),
+          getLatLng: () => current,
+          setLatLng: (next: unknown) => { current = toLatLng(next) },
+        }
+      },
+      latLng: (lat: number, lng: number) => toLatLng([lat, lng]),
+      divIcon: () => ({}),
+      point: (x: number, y: number) => ({ x, y }),
+    },
+  }
+})
 
 vi.mock('leaflet.markercluster', () => ({}))
 vi.mock('leaflet.markercluster/dist/MarkerCluster.css', () => ({}))
@@ -132,6 +158,7 @@ describe('App integration', () => {
   beforeEach(() => {
     localStorage.clear()
     localStorage.setItem('radio-locale', 'nl')
+    window.history.replaceState({}, '', '/')
     mockLeafletMap.addLayer.mockClear()
     mockLeafletMap.removeLayer.mockClear()
     mockLeafletMap.flyTo.mockClear()
@@ -188,6 +215,22 @@ describe('App integration', () => {
 
     await waitFor(() => {
       expect(document.querySelector('.app-shell')?.getAttribute('data-theme')).toBe('dark')
+    })
+  })
+
+  it('selects the station from the deep link and updates it on selection', async () => {
+    window.history.replaceState({}, '', '/?station=s2')
+    render(<I18nProvider><App /></I18nProvider>)
+
+    await waitFor(() => {
+      const audio = document.querySelector('audio')
+      expect(audio?.getAttribute('aria-label')).toBe('Pop BE')
+    })
+
+    fireEvent.click(getStationButton('Jazz NL'))
+
+    await waitFor(() => {
+      expect(new URL(window.location.href).searchParams.get('station')).toBe('s1')
     })
   })
 
@@ -468,5 +511,61 @@ describe('App integration', () => {
     })
 
     expect(mockLeafletMap.flyTo).toHaveBeenCalledTimes(initialFlyToCount)
+  })
+
+  it('starts playback only after the audio element is committed', async () => {
+    const playMock = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+    const pauseMock = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {})
+
+    render(<I18nProvider><App /></I18nProvider>)
+
+    await waitFor(() => {
+      const audio = document.querySelector('audio')
+      expect(audio?.getAttribute('src')).toContain('/api/audio-proxy?url=')
+      expect(playMock).toHaveBeenCalled()
+      expect(pauseMock).toHaveBeenCalled()
+    })
+
+    playMock.mockRestore()
+    pauseMock.mockRestore()
+  })
+
+  it('does not autoplay placeholder stations when the catalog is unavailable', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')))
+    const playMock = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {})
+
+    render(<I18nProvider><App /></I18nProvider>)
+
+    await waitFor(() => {
+      expect(screen.getAllByText('Gebruik lokale fallback-data vanwege API-problemen.').length).toBeGreaterThan(0)
+    })
+    expect(playMock).not.toHaveBeenCalled()
+
+    playMock.mockRestore()
+  })
+
+  it('offers a retry button when the browser blocks autoplay', async () => {
+    const playMock = vi
+      .spyOn(HTMLMediaElement.prototype, 'play')
+      .mockRejectedValue(new DOMException('blocked', 'NotAllowedError'))
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {})
+
+    render(<I18nProvider><App /></I18nProvider>)
+
+    const retryButton = await screen.findByRole('button', { name: 'Klik om af te spelen' })
+    expect(document.querySelector('audio')?.getAttribute('src')).toContain('/api/audio-proxy?url=')
+
+    playMock.mockResolvedValue(undefined)
+    fireEvent.click(retryButton)
+
+    await waitFor(() => {
+      expect(playMock).toHaveBeenCalledTimes(2)
+    })
+
+    playMock.mockRestore()
   })
 })

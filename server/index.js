@@ -1,6 +1,9 @@
 import 'dotenv/config'
 import * as Sentry from '@sentry/node'
 import express from 'express'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { pool } from './db.js'
 import { createCorsMiddleware } from './middleware/cors.js'
 import { createRateLimiter } from './middleware/rateLimit.js'
@@ -16,6 +19,7 @@ import { createAdminAuthRoutes } from './routes/adminAuth.js'
 import { createBulkUpsertRoute } from './routes/bulkUpsert.js'
 import { createAudioProxy } from './routes/audioProxy.js'
 import { createSecurityHeadersMiddleware } from './middleware/securityHeaders.js'
+import { sendApiError, parseEnvFlag } from './middleware/helpers.js'
 import { runMigrations } from './migrate.js'
 
 const SENTRY_DSN = process.env.SENTRY_DSN
@@ -32,7 +36,7 @@ const app = express()
 const {
   API_PORT = '3000',
   API_HOST = '127.0.0.1',
-  API_CORS_ORIGIN = 'http://localhost:5173',
+  API_CORS_ORIGIN = '',
   SERVICE_KEY = '',
   ADMIN_USERNAME = 'admin',
   ADMIN_PASSWORD = '',
@@ -45,11 +49,59 @@ const {
   IMAGE_PROXY_RATE_LIMIT_WINDOW_MS = '60000',
   IMAGE_PROXY_RATE_LIMIT_MAX = '120',
   IMAGE_PROXY_ALLOWED_HOSTS = '',
+  AUDIO_PROXY_RATE_LIMIT_WINDOW_MS = '60000',
+  AUDIO_PROXY_RATE_LIMIT_MAX = '30',
+  TRUST_PROXY = 'false',
+  TRUST_FORWARDED_FOR = 'false',
   ADMIN_COOKIE_NAME = 'radio_admin_session',
   ADMIN_COOKIE_SECURE = process.env.NODE_ENV === 'production' ? 'true' : 'false',
   ADMIN_COOKIE_SAME_SITE = 'Lax',
   ADMIN_COOKIE_PATH = '/api/admin',
+  // Test-only escape hatch for the production smoke test (CI has no database).
+  // Never enable this in a real deployment: migrations must run before traffic.
+  SKIP_MIGRATIONS_FOR_SMOKE_TEST = 'false',
 } = process.env
+
+const REQUIRED_PRODUCTION_SECRETS = [
+  'SERVICE_KEY',
+  'ADMIN_USERNAME',
+  'ADMIN_PASSWORD',
+  'ADMIN_TOKEN_SECRET',
+  'MYSQL_PASSWORD',
+]
+const WEAK_PRODUCTION_VALUES = new Set([
+  'admin',
+  'change-me',
+  'change-me-to-a-long-random-secret',
+  'dev-secret',
+  'radio',
+  'secret',
+  'password',
+])
+
+function assertProductionConfig() {
+  if (process.env.NODE_ENV !== 'production') return
+
+  const missing = REQUIRED_PRODUCTION_SECRETS.filter((key) => !String(process.env[key] ?? '').trim())
+  const weak = REQUIRED_PRODUCTION_SECRETS.filter((key) =>
+    WEAK_PRODUCTION_VALUES.has(String(process.env[key] ?? '').trim().toLowerCase()),
+  )
+
+  if (missing.length > 0) {
+    throw new Error(`Missing required production environment variables: ${missing.join(', ')}`)
+  }
+  if (weak.length > 0) {
+    throw new Error(`Weak or default values are not allowed in production: ${weak.join(', ')}`)
+  }
+  if (ADMIN_COOKIE_SECURE !== 'true') {
+    throw new Error('ADMIN_COOKIE_SECURE must be true in production.')
+  }
+}
+
+assertProductionConfig()
+
+// Forwarded headers are only used for rate-limit keys when a trusted proxy is configured.
+const trustForwardedFor = parseEnvFlag(TRUST_PROXY) || parseEnvFlag(TRUST_FORWARDED_FOR)
 
 // ─── CORS ───────────────────────────────────────────────────────────────────
 const configuredCorsOrigins = API_CORS_ORIGIN
@@ -57,10 +109,9 @@ const configuredCorsOrigins = API_CORS_ORIGIN
   .map((item) => item.trim())
   .filter(Boolean)
 
-const defaultCorsOrigins = [
-  'http://localhost:5173',
-  'http://127.0.0.1:5173',
-]
+const defaultCorsOrigins = process.env.NODE_ENV === 'production'
+  ? []
+  : ['http://localhost:5173', 'http://127.0.0.1:5173']
 
 const allowedCorsOrigins = new Set(
   [...defaultCorsOrigins, ...configuredCorsOrigins]
@@ -81,6 +132,7 @@ const observabilityRateState = new Map()
 const imageProxyCache = new Map()
 const imageProxyBlockedLogState = new Map()
 const adminLoginRateState = new Map()
+const audioProxyRateState = new Map()
 const imageProxyAllowedHosts = IMAGE_PROXY_ALLOWED_HOSTS
   .split(',')
   .map((item) => item.trim().toLowerCase())
@@ -104,6 +156,7 @@ const enforceSubmissionRateLimit = createRateLimiter({
   windowMs: Math.max(1000, Number(SUBMISSION_RATE_LIMIT_WINDOW_MS) || 60000),
   maxRequests: Math.max(1, Number(SUBMISSION_RATE_LIMIT_MAX) || 5),
   errorMessage: 'Too many submissions. Please try again later.',
+  trustForwardedFor,
 })
 
 const enforceImageProxyRateLimit = createRateLimiter({
@@ -111,6 +164,7 @@ const enforceImageProxyRateLimit = createRateLimiter({
   windowMs: Math.max(1000, Number(IMAGE_PROXY_RATE_LIMIT_WINDOW_MS) || 60000),
   maxRequests: Math.max(1, Number(IMAGE_PROXY_RATE_LIMIT_MAX) || 120),
   errorMessage: 'Too many image proxy requests. Please try again later.',
+  trustForwardedFor,
 })
 
 const enforceObservabilityRateLimit = createRateLimiter({
@@ -118,6 +172,7 @@ const enforceObservabilityRateLimit = createRateLimiter({
   windowMs: 60000,
   maxRequests: 240,
   errorMessage: 'Too many observability events. Please try again later.',
+  trustForwardedFor,
 })
 
 const enforceAdminLoginRateLimit = createRateLimiter({
@@ -125,14 +180,24 @@ const enforceAdminLoginRateLimit = createRateLimiter({
   windowMs: 60000,
   maxRequests: 10,
   errorMessage: 'Too many login attempts. Please try again later.',
+  trustForwardedFor,
+})
+
+const enforceAudioProxyRateLimit = createRateLimiter({
+  stateMap: audioProxyRateState,
+  windowMs: Math.max(1000, Number(AUDIO_PROXY_RATE_LIMIT_WINDOW_MS) || 60000),
+  maxRequests: Math.max(1, Number(AUDIO_PROXY_RATE_LIMIT_MAX) || 30),
+  errorMessage: 'Too many audio proxy requests.',
+  errorBody: { error: 'Too many audio proxy requests.' },
+  trustForwardedFor,
 })
 
 const requireServiceKey = createServiceKeyMiddleware(SERVICE_KEY)
 
 // ─── Routes ─────────────────────────────────────────────────────────────────
 const stationRoutes = createStationRoutes()
-const submissionRoutes = createSubmissionRoutes()
-const adminSubmissionRoutes = createAdminSubmissionRoutes()
+const submissionRoutes = createSubmissionRoutes({ trustForwardedFor })
+const adminSubmissionRoutes = createAdminSubmissionRoutes({ trustForwardedFor })
 const observabilityRoutes = createObservabilityRoutes()
 const adminObservabilityRoutes = createAdminObservabilityRoutes()
 const healthRoute = createHealthRoute()
@@ -160,7 +225,7 @@ app.post('/api/admin/refresh', authService.requireAdminAuth, adminAuthRoutes.ref
 app.post('/api/admin/logout', authService.requireAdminAuth, adminAuthRoutes.logout)
 
 // ─── Audio Proxy ─────────────────────────────────────────────────────────────
-const audioProxy = createAudioProxy()
+const audioProxy = createAudioProxy({ rateLimiter: enforceAudioProxyRateLimit })
 app.use('/api', audioProxy)
 
 // ─── Image Proxy ────────────────────────────────────────────────────────────
@@ -204,6 +269,23 @@ app.get('/api/admin/observability/summary', authService.requireAdminAuth, async 
 // ─── Bulk Upsert ────────────────────────────────────────────────────────────
 app.post('/api/admin/stations/bulk-upsert', requireServiceKey, bulkUpsertRoute.bulkUpsert)
 
+// ─── API 404 + Static SPA ───────────────────────────────────────────────────
+app.use('/api', (_req, res) => {
+  sendApiError(res, 404, 'NOT_FOUND', 'Endpoint not found.')
+})
+
+const distDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../dist')
+if (fs.existsSync(path.join(distDir, 'index.html'))) {
+  app.use(express.static(distDir, { index: false }))
+  app.use((req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      next()
+      return
+    }
+    res.sendFile(path.join(distDir, 'index.html'))
+  })
+}
+
 // ─── Sentry Error Handler ───────────────────────────────────────────────────
 if (SENTRY_DSN) {
   Sentry.setupExpressErrorHandler(app)
@@ -211,10 +293,16 @@ if (SENTRY_DSN) {
 
 // ─── Initialize & Start ─────────────────────────────────────────────────────
 async function start() {
-  try {
-    await runMigrations()
-  } catch (error) {
-    console.error('Migrations failed:', error.message)
+  if (!parseEnvFlag(SKIP_MIGRATIONS_FOR_SMOKE_TEST)) {
+    try {
+      await runMigrations()
+    } catch (error) {
+      console.error('Migrations failed:', error)
+      if (SENTRY_DSN) {
+        Sentry.captureException(error, { tags: { phase: 'migrations' } })
+      }
+      process.exit(1)
+    }
   }
   const server = app.listen(Number(API_PORT), API_HOST, () => {
     console.log(`API listening on http://${API_HOST}:${API_PORT}`)

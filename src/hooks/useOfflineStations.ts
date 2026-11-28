@@ -3,24 +3,36 @@ import type { Station } from '../types/station'
 
 const STATION_RECHECK_MS = 5 * 60 * 1000
 
+export type OfflineEntry = {
+  station: Station
+  offlineUntil: number
+}
+
 export function useOfflineStations(stations: Station[], favoritesById: Record<string, Station> = {}) {
+  // State contains only active offline markers; expiry removes entries.
   const [offlineUntilById, setOfflineUntilById] = useState<Record<string, number>>({})
-  const [clockTick, setClockTick] = useState(0)
 
+  // One timeout for the next expiry instead of a global 1 Hz rerender.
   useEffect(() => {
-    const startupTickId = window.setTimeout(() => {
-      setClockTick(Date.now())
-    }, 0)
+    const now = Date.now()
+    let nextExpiry = Number.POSITIVE_INFINITY
 
-    const timerId = window.setInterval(() => {
-      setClockTick(Date.now())
+    for (const offlineUntil of Object.values(offlineUntilById)) {
+      if (offlineUntil > now) {
+        nextExpiry = Math.min(nextExpiry, offlineUntil)
+      }
+    }
 
+    if (!Number.isFinite(nextExpiry)) return
+
+    const timerId = window.setTimeout(() => {
       setOfflineUntilById((previous) => {
+        const expiredAt = Date.now()
         let changed = false
         const updated: Record<string, number> = {}
 
         for (const [stationId, offlineUntil] of Object.entries(previous)) {
-          if (offlineUntil > Date.now()) {
+          if (offlineUntil > expiredAt) {
             updated[stationId] = offlineUntil
           } else {
             changed = true
@@ -29,29 +41,22 @@ export function useOfflineStations(stations: Station[], favoritesById: Record<st
 
         return changed ? updated : previous
       })
-    }, 1000)
+    }, Math.max(0, nextExpiry - now) + 1)
 
-    return () => {
-      window.clearTimeout(startupTickId)
-      window.clearInterval(timerId)
-    }
-  }, [])
+    return () => window.clearTimeout(timerId)
+  }, [offlineUntilById])
 
   const markStationOffline = useCallback((station: Station) => {
-    const shouldShowToast =
-      !offlineUntilById[station.stationuuid] || offlineUntilById[station.stationuuid] <= Date.now()
+    const shouldShowToast = !offlineUntilById[station.stationuuid]
 
     setOfflineUntilById((previous) => {
-      const currentUntil = previous[station.stationuuid]
-      const now = Date.now()
-
-      if (currentUntil && currentUntil > now) {
+      if (previous[station.stationuuid]) {
         return previous
       }
 
       return {
         ...previous,
-        [station.stationuuid]: now + STATION_RECHECK_MS,
+        [station.stationuuid]: Date.now() + STATION_RECHECK_MS,
       }
     })
 
@@ -75,13 +80,11 @@ export function useOfflineStations(stations: Station[], favoritesById: Record<st
   }, [])
 
   const activeOfflineCount = useMemo(
-    () =>
-      Object.values(offlineUntilById).filter((offlineUntil) => offlineUntil > clockTick)
-        .length,
-    [clockTick, offlineUntilById],
+    () => Object.keys(offlineUntilById).length,
+    [offlineUntilById],
   )
 
-  const offlineStations = useMemo(() => {
+  const offlineStations = useMemo<OfflineEntry[]>(() => {
     const stationsById = new Map<string, Station>()
 
     for (const station of stations) {
@@ -97,29 +100,15 @@ export function useOfflineStations(stations: Station[], favoritesById: Record<st
     return Object.entries(offlineUntilById)
       .map(([stationId, offlineUntil]) => {
         const station = stationsById.get(stationId)
-        if (!station || offlineUntil <= clockTick) {
-          return null
-        }
-
-        return {
-          station,
-          msRemaining: offlineUntil - clockTick,
-          offlineUntil,
-        }
+        if (!station) return null
+        return { station, offlineUntil }
       })
-      .filter(
-        (item): item is {
-          station: Station
-          msRemaining: number
-          offlineUntil: number
-        } => Boolean(item),
-      )
-      .sort((a, b) => a.msRemaining - b.msRemaining)
-  }, [clockTick, offlineUntilById, stations, favoritesById])
+      .filter((item): item is OfflineEntry => Boolean(item))
+      .sort((a, b) => a.offlineUntil - b.offlineUntil)
+  }, [offlineUntilById, stations, favoritesById])
 
   return {
     offlineUntilById,
-    clockTick,
     activeOfflineCount,
     offlineStations,
     markStationOffline,

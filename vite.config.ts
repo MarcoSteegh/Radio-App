@@ -8,27 +8,27 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'masked-icon.svg'],
+      includeAssets: ['favicon.svg', 'offline.html'],
       manifest: {
         name: 'World Radio Explorer',
         short_name: 'Radio Explorer',
-        description: 'Discover radio stations on the map and listen live.',
+        description: 'Ontdek en beluister radiostations van over de hele wereld op een interactieve kaart.',
+        start_url: '/',
+        orientation: 'any',
+        categories: ['entertainment', 'music'],
+        lang: 'nl',
         theme_color: '#001219',
         background_color: '#001219',
         display: 'standalone',
         icons: [
           {
-            src: 'pwa-192x192.png',
+            src: '/icons/icon-192.png',
             sizes: '192x192',
             type: 'image/png',
+            purpose: 'any maskable',
           },
           {
-            src: 'pwa-512x512.png',
-            sizes: '512x512',
-            type: 'image/png',
-          },
-          {
-            src: 'pwa-512x512.png',
+            src: '/icons/icon-512.png',
             sizes: '512x512',
             type: 'image/png',
             purpose: 'any maskable',
@@ -59,6 +59,28 @@ export default defineConfig({
       },
     }),
   ],
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: 'vendor-react',
+              test: /[\\/]node_modules[\\/](?:react|react-dom|scheduler)[\\/]/,
+            },
+            {
+              name: 'vendor-map',
+              test: /[\\/]node_modules[\\/](?:@react-leaflet|react-leaflet|leaflet|leaflet\.markercluster)[\\/]/,
+            },
+            {
+              name: 'vendor-sentry',
+              test: /[\\/]node_modules[\\/]@sentry[\\/]/,
+            },
+          ],
+        },
+      },
+    },
+  },
   server: {
     proxy: {
       '/api/audio-proxy': 'http://localhost:3000',

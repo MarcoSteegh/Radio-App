@@ -5,47 +5,10 @@ import http from 'http'
 import dns from 'node:dns/promises'
 import net from 'node:net'
 import { URL } from 'url'
-import { isPrivateIp } from '../middleware/helpers.js'
+import { isPrivateIp, parseEnvFlag } from '../middleware/helpers.js'
+import { createRateLimiter } from '../middleware/rateLimit.js'
 
-const {
-  AUDIO_PROXY_RATE_LIMIT_WINDOW_MS = '60000',
-  AUDIO_PROXY_RATE_LIMIT_MAX = '30',
-} = process.env
-
-const rateState = new Map()
-const RATE_STATE_CLEANUP_INTERVAL_MS = 60_000
-let lastCleanupAt = Date.now()
-
-function cleanupRateState() {
-  const now = Date.now()
-  if (now - lastCleanupAt < RATE_STATE_CLEANUP_INTERVAL_MS) return
-  lastCleanupAt = now
-  const windowMs = Number(AUDIO_PROXY_RATE_LIMIT_WINDOW_MS) || 60000
-  for (const [ip, entry] of rateState) {
-    if (now - entry.start > windowMs * 2) {
-      rateState.delete(ip)
-    }
-  }
-}
-
-function enforceRateLimit(req, res, next) {
-  cleanupRateState()
-  const ip = req.ip
-  const now = Date.now()
-  const windowMs = Number(AUDIO_PROXY_RATE_LIMIT_WINDOW_MS) || 60000
-  const max = Number(AUDIO_PROXY_RATE_LIMIT_MAX) || 30
-
-  const entry = rateState.get(ip)
-  if (!entry || now - entry.start > windowMs) {
-    rateState.set(ip, { start: now, count: 1 })
-    return next()
-  }
-  entry.count++
-  if (entry.count > max) {
-    return res.status(429).json({ error: 'Too many audio proxy requests.' })
-  }
-  next()
-}
+const MAX_AUDIO_REDIRECTS = 3
 
 async function validateAudioTarget(parsed) {
   const hostname = parsed.hostname.toLowerCase()
@@ -86,8 +49,91 @@ async function validateAudioTarget(parsed) {
   return { ok: true }
 }
 
-function createAudioProxy() {
+async function startValidatedStream(targetUrl, req, res, hops = 0) {
+  if (hops > MAX_AUDIO_REDIRECTS) {
+    if (!res.headersSent) {
+      res.status(502).json({ error: 'Too many redirects.' })
+    }
+    return
+  }
+
+  const validation = await validateAudioTarget(targetUrl)
+  if (!validation.ok) {
+    if (!res.headersSent) {
+      res.status(403).json({ error: validation.message })
+    }
+    return
+  }
+
+  const client = targetUrl.protocol === 'https:' ? https : http
+  const proxyReq = client.get(
+    targetUrl.href,
+    {
+      headers: {
+        'User-Agent': 'WorldRadioExplorer/1.0',
+        'Icy-MetaData': '1',
+      },
+      timeout: 30000,
+    },
+    (proxyRes) => {
+      const location = proxyRes.headers.location
+      if (proxyRes.statusCode >= 300 && proxyRes.statusCode < 400 && location) {
+        proxyRes.resume()
+
+        let redirectUrl
+        try {
+          redirectUrl = new URL(location, targetUrl)
+        } catch {
+          if (!res.headersSent) {
+            res.status(502).json({ error: 'Invalid redirect.' })
+          }
+          return
+        }
+
+        if (redirectUrl.protocol !== 'http:' && redirectUrl.protocol !== 'https:') {
+          if (!res.headersSent) {
+            res.status(403).json({ error: 'Only http/https URLs allowed.' })
+          }
+          return
+        }
+
+        void startValidatedStream(redirectUrl, req, res, hops + 1)
+        return
+      }
+
+      forwardStream(proxyRes, res)
+    },
+  )
+
+  proxyReq.on('error', () => {
+    if (!res.headersSent) {
+      res.status(502).json({ error: 'Upstream fetch failed.' })
+    }
+  })
+
+  proxyReq.on('timeout', () => {
+    proxyReq.destroy()
+    if (!res.headersSent) {
+      res.status(504).json({ error: 'Upstream timeout.' })
+    }
+  })
+
+  req.on('close', () => {
+    proxyReq.destroy()
+  })
+}
+
+function createAudioProxy({ rateLimiter, limiter } = {}) {
   const router = express.Router()
+  const enforceRateLimit = rateLimiter ?? limiter ?? createRateLimiter({
+    stateMap: new Map(),
+    windowMs: Math.max(1000, Number(process.env.AUDIO_PROXY_RATE_LIMIT_WINDOW_MS) || 60000),
+    maxRequests: Math.max(1, Number(process.env.AUDIO_PROXY_RATE_LIMIT_MAX) || 30),
+    errorMessage: 'Too many audio proxy requests.',
+    errorBody: { error: 'Too many audio proxy requests.' },
+    trustForwardedFor: parseEnvFlag(process.env.TRUST_PROXY)
+      || parseEnvFlag(process.env.TRUST_FORWARDED_FOR),
+  })
 
   router.get('/audio-proxy', enforceRateLimit, async (req, res) => {
     const streamUrl = req.query.url
@@ -106,73 +152,7 @@ function createAudioProxy() {
       return res.status(400).json({ error: 'Only http/https URLs allowed.' })
     }
 
-    const validation = await validateAudioTarget(parsed)
-    if (!validation.ok) {
-      return res.status(403).json({ error: validation.message })
-    }
-
-    const client = parsed.protocol === 'https:' ? https : http
-
-    const proxyReq = client.get(
-      streamUrl,
-      {
-        headers: {
-          'User-Agent': 'WorldRadioExplorer/1.0',
-          'Icy-MetaData': '1',
-        },
-        timeout: 30000,
-      },
-      (proxyRes) => {
-        if (proxyRes.statusCode >= 300 && proxyRes.statusCode < 400 && proxyRes.headers.location) {
-          let redirectUrl
-          try {
-            redirectUrl = new URL(proxyRes.headers.location, streamUrl)
-          } catch {
-            return res.status(502).json({ error: 'Invalid redirect.' })
-          }
-          const redirectClient = redirectUrl.protocol === 'https:' ? https : http
-          const redirectReq = redirectClient.get(
-            redirectUrl.href,
-            {
-              headers: {
-                'User-Agent': 'WorldRadioExplorer/1.0',
-                'Icy-MetaData': '1',
-              },
-              timeout: 30000,
-            },
-            (redirectRes) => {
-              forwardStream(redirectRes, res)
-            },
-          )
-          redirectReq.on('error', (err) => {
-            if (!res.headersSent) {
-              res.status(502).json({ error: 'Redirect fetch failed.' })
-            }
-          })
-          req.on('close', () => redirectReq.destroy())
-          return
-        }
-
-        forwardStream(proxyRes, res)
-      },
-    )
-
-    proxyReq.on('error', (err) => {
-      if (!res.headersSent) {
-        res.status(502).json({ error: 'Upstream fetch failed.' })
-      }
-    })
-
-    proxyReq.on('timeout', () => {
-      proxyReq.destroy()
-      if (!res.headersSent) {
-        res.status(504).json({ error: 'Upstream timeout.' })
-      }
-    })
-
-    req.on('close', () => {
-      proxyReq.destroy()
-    })
+    await startValidatedStream(parsed, req, res)
   })
 
   return router
@@ -197,4 +177,4 @@ function forwardStream(proxyRes, res) {
   proxyRes.pipe(res)
 }
 
-export { createAudioProxy }
+export { createAudioProxy, startValidatedStream }

@@ -32,6 +32,7 @@ Een leerproject in React + TypeScript dat een radio-ontdekkingservaring biedt me
 - `npm run api`: start backend API server op `http://127.0.0.1:3000`.
 - `npm run build`: typecheck + productie build.
 - `npm run lint`: lint checks.
+- `npm test`: unit- en integratietests.
 - `npm run preview`: preview van productie build.
 
 ## Starten
@@ -59,21 +60,33 @@ VITE_API_BASE_URL=http://127.0.0.1:3000/api
 - Backend (bijv. `.env` in project root):
 
 ```bash
+NODE_ENV=development
 API_PORT=3000
 API_HOST=127.0.0.1
 API_CORS_ORIGIN=http://localhost:5173,http://127.0.0.1:5173
 MYSQL_HOST=127.0.0.1
 MYSQL_PORT=3306
+# Gebruik in productie geen root; maak een dedicated DB-user met alleen de nodige rechten.
 MYSQL_USER=root
 MYSQL_PASSWORD=
+MYSQL_ROOT_PASSWORD=
 MYSQL_DATABASE=radio_app
 SERVICE_KEY=change-me
 IMAGE_PROXY_ALLOWED_HOSTS=
 ADMIN_USERNAME=admin
 ADMIN_PASSWORD=change-me
 ADMIN_TOKEN_SECRET=change-me-to-a-long-random-secret
+ADMIN_COOKIE_SECURE=false
 VITE_OBSERVABILITY_ENABLED=false
 ```
+
+Bij `NODE_ENV=production` weigert de server te starten als `SERVICE_KEY`,
+`ADMIN_USERNAME`, `ADMIN_PASSWORD`, `ADMIN_TOKEN_SECRET` of `MYSQL_PASSWORD`
+ontbreken of een bekende standaardwaarde hebben (`admin`, `change-me`,
+`dev-secret`, `radio`, ...). Ook moet `ADMIN_COOKIE_SECURE=true` zijn.
+De localhost-CORS-defaults vervallen in productie; zet `API_CORS_ORIGIN`
+expliciet op je publieke frontend-origin. Migraties zijn bij een fataal:
+de server stopt dan in plaats van met een halve schema-uitvoering verder te gaan.
 
 4. Start backend API:
 
@@ -88,6 +101,30 @@ npm run dev
 ```
 
 6. Open de URL die Vite toont in de terminal.
+
+## Productie (Docker Compose)
+
+`docker-compose.yml` bouwt de frontend in de Dockerfile en laat Express de
+resulterende `dist/` selfhosten; een aparte webserver is niet nodig. Onbekende
+`/api/*`-paden antwoorden met JSON (`{"code":"NOT_FOUND","message":"..."}`)
+in plaats van de SPA-index.
+
+De DB-poort is alleen op `127.0.0.1` gebonden. Zet vóór `docker compose up` deze
+variabelen in je `.env` (compose weigert te starten als ze ontbreken):
+
+```bash
+MYSQL_ROOT_PASSWORD=<sterk wachtwoord>
+MYSQL_USER=<dedicated db-user, niet root>
+MYSQL_PASSWORD=<sterk wachtwoord>
+SERVICE_KEY=<willekeurige sleutel>
+ADMIN_USERNAME=<admin-gebruiker>
+ADMIN_PASSWORD=<sterk wachtwoord>
+ADMIN_TOKEN_SECRET=<lange willekeurige secret>
+API_CORS_ORIGIN=https://jouwe-domein.example
+```
+
+`NODE_ENV=production` en `ADMIN_COOKIE_SECURE=true` staan al in compose. Optioneel:
+`MYSQL_DATABASE` (default `radio_app`), `SENTRY_DSN`, `VITE_OBSERVABILITY_ENABLED`.
 
 ## Data Source
 
@@ -136,11 +173,29 @@ Deze endpoints vereisen een geldige admin sessiecookie.
 ## Image Proxy Security
 
 - `GET /api/image-proxy` blokkeert localhost/private netwerk targets (SSRF mitigatie).
+- Redirects worden handmatig gevolgd (maximaal 3 hops); élke hop wordt opnieuw
+  gevalideerd, dus een publieke URL die naar `127.0.0.1` doorstuurt wordt geblokkeerd
+  vóór de tweede request.
+- Alleen raster-content is toegestaan: `image/png`, `image/jpeg`, `image/gif`,
+  `image/webp` en `image/avif`. `image/svg+xml` wordt geweigerd (415).
 - Optionele host allowlist via `IMAGE_PROXY_ALLOWED_HOSTS` (comma-separated).
   - Ondersteunt exacte hosts en wildcard suffixes zoals `*.example.com`.
 - Aparte rate limiting op image proxy:
   - `IMAGE_PROXY_RATE_LIMIT_WINDOW_MS` (default `60000`)
   - `IMAGE_PROXY_RATE_LIMIT_MAX` (default `120`)
+
+`GET /api/audio-proxy` gebruikt dezelfde redirect-validatie: maximaal 3 hops,
+elke hop opnieuw gecheckt op private/lokale adressen en alleen http/https.
+
+## Observability
+
+- Events worden door de frontend gebatch (`POST /api/observability/events` met
+  `{ "events": [...] }`); de server accepteert zowel batches als één los event.
+  Maximaal 20 events per batch, antwoord `202 { "accepted": <aantal> }`.
+- Eenmalige transportfouten schakelen de client niet permanent uit; de volgende
+  batch probeert het opnieuw.
+- In development is observability standaard uit, in productie standaard aan.
+  Overschrijven met `VITE_OBSERVABILITY_ENABLED=true|false`.
 
 ## JSON import/export formaat (favorieten)
 
@@ -184,3 +239,15 @@ Voorbeeld:
 - PWA: installeerbare app met basis offline shell.
 - Theming: light/dark mode toggle met persistente voorkeur.
 - Testdekking: unit tests voor sanitization/import en integratietests voor filterflows.
+
+## Rate limit configuratie (gecentraliseerd)
+
+Alle API-rate limits gebruiken één gedeelde limiter. Voor de audio proxy:
+
+- `AUDIO_PROXY_RATE_LIMIT_WINDOW_MS` (default `60000`)
+- `AUDIO_PROXY_RATE_LIMIT_MAX` (default `30`)
+
+Rate-limit keys zijn standaard gebaseerd op `req.ip`. Alleen als de server
+achter een vertrouwde reverse proxy staat, `X-Forwarded-For` meenemen via
+`TRUST_PROXY=true` (of alias `TRUST_FORWARDED_FOR=true`). Bij het negeren van
+deze optie kan een client zijn limiter-key niet vervalsen.
