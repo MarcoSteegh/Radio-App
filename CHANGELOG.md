@@ -7,6 +7,41 @@ gebruikt [SemVer](https://semver.org/). De actuele versie staat in
 
 ## [Unreleased]
 
+### Added
+
+- Productkompas in `README.md` met `v0.1.0` als self-hosted prototype, één
+  producthypothese en `engaged_listen_rate` (`play_3min` / `app_open`) als
+  north-star metric in `/api/admin/observability/summary`. RBAC en MFA zijn
+  expliciet non-goals.
+- Gedeelde admin-token revocation in MySQL (`admin_token_revocations`, migratie
+  004). Alleen een SHA-256-hash van de signature wordt opgeslagen; intrekken
+  geldt op elke replica en faalt closed (503) als de store onbereikbaar is.
+- Auth-auditlog (`admin_auth_audit_log`, migratie 005) voor login-succes,
+  login-failure, logout en refresh, met gehashte gebruikersnaam/IP en een
+  admin-only endpoint `GET /api/admin/auth/audit?limit=50`.
+- `instance_id` (hostname:pid) in `/api/health`, `/api/readyz` en de
+  admin-samenvatting, zodat metrics aan één replica te koppelen zijn.
+- Egress-tellers voor de audio-proxy (`bytes_egressed`, `byte_caps`,
+  `idle_timeouts`, `active_streams`, ...) in `/api/health` en de
+  admin-samenvatting, plus nginx/Caddy reverse-proxyvoorbeelden in `README.md`.
+- CI secret-scanning (`scripts/check-secrets.mjs`) en
+  `npm audit --audit-level=high` als blokkerende stappen.
+
+### Changed
+
+- Audio-proxy heeft nu per-stream byte- en idle-limieten
+  (`AUDIO_PROXY_MAX_BYTES_PER_STREAM`, `AUDIO_PROXY_IDLE_TIMEOUT_MS`,
+  `AUDIO_PROXY_MAX_CONCURRENT_STREAMS`) naast de bestaande IP-rate limiting en
+  redirect-validatie.
+- `verifyAdminToken`, `revokeAdminTokenSignature`, `requireAdminAuth` en de
+  admin-authroutes zijn async; logout/refresh geven 503 als revocation of audit
+  niet kan worden weggeschreven.
+- Dependency-updates via `npm audit fix`: High/Critical (o.a. `proxy-addr` en
+  `vite`) zijn weg; 4 moderate dev-only findings blijven in
+  `vite-plugin-pwa` -> `workbox-build` -> `glob`/`minimatch`.
+
+## [0.1.0] – 2026-11-28
+
 ### Changed
 
 - Rate limiting en de image-proxy cache zitten nu achter een pluggable
@@ -33,9 +68,9 @@ gebruikt [SemVer](https://semver.org/). De actuele versie staat in
 - De PWA tile-cache regex dekt nu ook de `a.`/`b.`/`c.`-shards van
   OpenStreetMap; `imageCache.js` volgt dezelfde codeerstijl als de rest van
   `server/`.
-- Documentatie verduidelijkt welke state process-local blijft (SLA, token
-  revocation, image cache, block-log) en dat beveiligingsgevoelige limiters
-  fail-closed zijn.
+- Documentatie verduidelijkt welke state process-local blijft (SLA, egress,
+  image cache, block-log), welke gedeeld is (token revocation, auth-auditlog)
+  en dat beveiligingsgevoelige limiters fail-closed zijn.
 
 ### Added
 

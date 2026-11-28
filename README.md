@@ -2,6 +2,29 @@
 
 Een leerproject in React + TypeScript dat een radio-ontdekkingservaring biedt met wereldkaart, live streams en persoonlijke favorieten.
 
+## Productkompas
+
+**Fase:** prototype `v0.1.0`, bedoeld voor self-hosting met één API-replica.
+
+**Hypothese:** als iemand snel een werkende zender wil vinden, helpt een kaart
+met gefilterde lijst, directe playback en automatische fallback beter dan een
+lijst met links waarvan een deel dood is.
+
+**North-star metric:** `engaged_listen_rate` = sessies met een `play_3min`-event
+gedeeld door sessies met `app_open` (laatste 24 uur, via
+`/api/admin/observability/summary`). Dit meet of iemand daadwerkelijk luistert,
+niet alleen of iemand klikt. Ondersteunende signalen: activatie (`play_start`),
+stream-start success rate, Cast success rate, fallback/offline-rate en
+p95/availability uit `/api/health`.
+
+**Niet in dit stadium (bewust):** RBAC en MFA. Er is één gedeelde
+admin-identiteit voor self-hosting; de auditlog beantwoordt "wat gebeurde er en
+vanaf welke host", maar er zijn nog geen rollen of tweede factoren. Wie meerdere
+beheerders of compliance-eisen heeft, zet de admin-API achter een
+identiteitsproxy (bijv. Authelia/oauth2-proxy) en gebruikt die als tweede factor
+in plaats van MFA in de app in te bouwen. Ook horizontale schaling en
+AI-aanbevelingen zijn uitgesteld; zie "Deployment-verhaal".
+
 ## Features
 
 - Wereldkaart met interactieve radiostations (Leaflet + React-Leaflet).
@@ -42,12 +65,21 @@ De beveiligingsgevoelige limiters (image/audio-proxy en admin-login) falen
 altijd CLOSED (503), zodat een store-storing geen open proxy of onbeveiligde
 login oplevert.
 
+Ingetrokken admin-tokens (`admin_token_revocations`) en de auth-auditlog
+(`admin_auth_audit_log`) staan wél gedeeld in MySQL (migraties 004/005). Alleen
+een SHA-256-hash van de token-signature wordt opgeslagen; intrekken op replica A
+geldt dus ook op replica B. Als de revocation-store onbereikbaar is, faalt admin
+auth closed met `AUDIT_STATE_UNAVAILABLE`/`AUTH_STATE_UNAVAILABLE` (503) in plaats
+van een mogelijk ingetrokken token te accepteren.
+
 Andere state blijft bewust process-local en wordt niet gedeeld via Redis:
-SLA-metrics, ingetrokken admin-tokens, de image-proxy cache en het
-block-log. Met meerdere replicas ziet elk proces dus alleen zijn eigen
-verzoeken en intrekkingen; gebruik één replica of een externe opslag als dat
-niet acceptable is. Migraties draaien onder een MySQL advisory lock, zodat
-gelijktijdig startende replicas dezelfde migratie niet dubbel uitvoeren.
+SLA-metrics, egress-counters, de image-proxy cache en het block-log. Met
+meerdere replicas ziet elk proces dus alleen zijn eigen verzoeken en tellers;
+gebruik één replica of een externe opslag/aggregatie als dat niet acceptable is.
+`instance_id` (hostname:pid) in `/api/health` en de admin-samenvatting maakt
+zichtbaar welke replica een antwoord leverde. Migraties draaien onder een MySQL
+advisory lock, zodat gelijktijdig startende replicas dezelfde migratie niet
+dubbel uitvoeren.
 
 ## Scripts
 
@@ -161,10 +193,19 @@ Admin review endpoints gebruiken login + server-side sessiecookie (httpOnly).
 - `POST /api/admin/login`
   - Body: `{ "username": "...", "password": "..." }`
   - Response: `{ "authenticated": true, "expiresAt": 123456789 }`
+- `GET /api/admin/auth-status`: status van de sessie (ook zonder auth-middleware).
 - `POST /api/admin/refresh`
-  - Vernieuwt een geldige admin sessie en revoke't de oude token.
+  - Vernieuwt een geldige admin sessie en revoke't de oude token (gedeeld in MySQL).
 - `POST /api/admin/logout`
   - Revoke't de huidige admin sessie en wist de auth-cookie.
+- `GET /api/admin/auth/audit?limit=50`: recente `login_success`, `login_failure`,
+  `logout` en `refresh` (max 200). Gebruikersnaam en IP zijn gehasht.
+
+Login, logout, refresh en mislukte logins worden gelogd in
+`admin_auth_audit_log`. Als de audit-store een succesvolle actie niet kan
+wegschrijven, antwoordt de server 503 (`AUDIT_UNAVAILABLE`) in plaats van de
+actie ongemerkt te laten slagen. RBAC en MFA zijn bewust non-goals (zie
+"Productkompas").
 
 - `GET /api/admin/submissions?status=pending|approved|all&offset=0&limit=100`
   - Haalt ingestuurde stations op voor review.
@@ -209,6 +250,69 @@ Deze endpoints vereisen een geldige admin sessiecookie.
 
 `GET /api/audio-proxy` gebruikt dezelfde redirect-validatie: maximaal 3 hops,
 elke hop opnieuw gecheckt op private/lokale adressen en alleen http/https.
+
+### Egress-limieten
+
+De audio-proxy is een open relay, dus naast IP-rate limiting en maximaal 20
+gelijktijdige streams gelden er harde grenzen per stream:
+
+- `AUDIO_PROXY_MAX_BYTES_PER_STREAM` (default `26214400` = 25 MiB, `0` = onbeperkt).
+- `AUDIO_PROXY_IDLE_TIMEOUT_MS` (default `20000`): geen upstream-data binnen
+  deze tijd beëindigt de stream.
+- `AUDIO_PROXY_MAX_CONCURRENT_STREAMS` (default `20`).
+
+Tellers (`streams_started`, `streams_completed`, `streams_failed`, `byte_caps`,
+`idle_timeouts`, `upstream_errors`, `client_aborts`, `bytes_egressed`,
+`active_streams`) staan in `/api/health` onder `egress` en in
+`/api/admin/observability/summary`. Ze zijn process-local; scrape elke replica
+als je meerdere instanties draait.
+
+## Reverse proxy (nginx / Caddy)
+
+Express selfhost de frontend, maar een TLS-terminerende reverse proxy wordt
+aanbevolen. Belangrijk: `X-Forwarded-For` moet **alleen** van je eigen proxy
+komen. Zet in de app `TRUST_PROXY=true` (of `TRUST_FORWARDED_FOR=true`) en laat
+de proxy bestaande headers overschrijven, zodat een client zijn eigen
+rate-limit-key niet kan spoofen. Voor de audio-proxy moet buffering uit, anders
+wordt een live stream gebufferd en lijkt de idle-timeout ten onrechte af te lopen.
+
+nginx (fragment):
+
+```nginx
+location /api/audio-proxy {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_http_version 1.1;
+    proxy_buffering off;
+    proxy_cache off;
+    proxy_read_timeout 60s;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+
+location / {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+```
+
+Caddy (fragment):
+
+```caddyfile
+example.com {
+    reverse_proxy 127.0.0.1:3000 {
+        header_up X-Forwarded-For {client_ip}
+        flush_interval -1
+    }
+}
+```
+
+Beperk daarnaast op infra-niveau het aantal verbindingen per IP (nginx
+`limit_conn`/`limit_req`, Caddy `rate_limit`) zodat de limiter niet de enige
+verdediging is. Zet `API_CORS_ORIGIN` op de publieke origin en laat
+`ADMIN_COOKIE_SECURE=true` staan; de cookie is `SameSite=Lax` en `HttpOnly`.
 
 ## SLA-metrics
 

@@ -104,9 +104,11 @@ describe('production server smoke test', () => {
     expect(body).toMatchObject({
       ok: true,
       version: expect.any(String),
+      instance_id: expect.any(String),
       db_available: false,
       sla_target_pct: expect.any(Number),
       uptime_seconds: expect.any(Number),
+      egress: expect.objectContaining({ active_streams: expect.any(Number) }),
     })
     expect(['ok', 'degraded']).toContain(body.status)
 
@@ -117,6 +119,7 @@ describe('production server smoke test', () => {
     await expect(ready.json()).resolves.toMatchObject({
       ok: false,
       status: 'not_ready',
+      instance_id: expect.any(String),
       reason: 'db_unavailable',
     })
   }, 30_000)

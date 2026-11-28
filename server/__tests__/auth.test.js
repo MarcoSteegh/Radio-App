@@ -1,7 +1,10 @@
-import { describe, it, expect, vi } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import { createAuthService } from '../middleware/auth.js'
+import { createMemoryRevocationStore } from '../middleware/tokenRevocationStore.js'
 
 describe('createAuthService', () => {
+  afterEach(() => vi.restoreAllMocks())
+
   function createTestAuth(overrides = {}) {
     return createAuthService({
       adminUsername: 'admin',
@@ -49,43 +52,81 @@ describe('createAuthService', () => {
   describe('createAdminToken / verifyAdminToken', () => {
     const authService = createTestAuth()
 
-    it('creates and verifies a valid token', () => {
+    it('creates and verifies a valid token', async () => {
       const { token } = authService.createAdminToken()
-      const result = authService.verifyAdminToken(token)
+      const result = await authService.verifyAdminToken(token)
       expect(result.ok).toBe(true)
       expect(result.payload.sub).toBe('admin')
       expect(result.payload.role).toBe('admin')
     })
 
-    it('rejects token with wrong signature', () => {
+    it('rejects token with wrong signature', async () => {
       const { token } = authService.createAdminToken()
       const [payload] = token.split('.')
       const forged = `${payload}.forged-signature`
-      const result = authService.verifyAdminToken(forged)
+      const result = await authService.verifyAdminToken(forged)
       expect(result.ok).toBe(false)
       expect(result.code).toBe('UNAUTHORIZED')
     })
 
-    it('rejects empty token', () => {
-      const result = authService.verifyAdminToken('')
+    it('rejects empty token', async () => {
+      const result = await authService.verifyAdminToken('')
       expect(result.ok).toBe(false)
     })
 
-    it('rejects token without dot', () => {
-      const result = authService.verifyAdminToken('nodothere')
+    it('rejects token without dot', async () => {
+      const result = await authService.verifyAdminToken('nodothere')
       expect(result.ok).toBe(false)
     })
   })
 
-  describe('revokeAdminTokenSignature', () => {
-    it('revokes a token so it fails verification', () => {
+  describe('shared token revocation', () => {
+    it('revokes a token so it fails verification', async () => {
       const authService = createTestAuth()
       const { token, expiresAt } = authService.createAdminToken()
       const [, signature] = token.split('.')
-      authService.revokeAdminTokenSignature(signature, expiresAt)
-      const result = authService.verifyAdminToken(token)
+      expect((await authService.revokeAdminTokenSignature(signature, expiresAt)).ok).toBe(true)
+      const result = await authService.verifyAdminToken(token)
       expect(result.ok).toBe(false)
       expect(result.code).toBe('TOKEN_REVOKED')
+    })
+
+    it('honours revocation from another replica sharing the store', async () => {
+      const revocationStore = createMemoryRevocationStore()
+      const replicaA = createTestAuth({ revocationStore })
+      const replicaB = createTestAuth({ revocationStore })
+
+      // Both replicas use the same secret, as they would in a real deployment.
+      const { token, expiresAt } = replicaA.createAdminToken()
+      expect((await replicaB.verifyAdminToken(token)).ok).toBe(true)
+
+      const [, signature] = token.split('.')
+      await replicaA.revokeAdminTokenSignature(signature, expiresAt)
+
+      const result = await replicaB.verifyAdminToken(token)
+      expect(result.ok).toBe(false)
+      expect(result.code).toBe('TOKEN_REVOKED')
+    })
+
+    it('fails closed when revocation state cannot be read', async () => {
+      const revocationStore = {
+        isRevoked: vi.fn().mockRejectedValue(new Error('DB down')),
+        revoke: vi.fn().mockRejectedValue(new Error('DB down')),
+      }
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      const authService = createTestAuth({ revocationStore })
+
+      const { token, expiresAt } = authService.createAdminToken()
+      const [, signature] = token.split('.')
+
+      expect(await authService.verifyAdminToken(token)).toMatchObject({
+        ok: false,
+        code: 'AUTH_STATE_UNAVAILABLE',
+      })
+      expect(await authService.revokeAdminTokenSignature(signature, expiresAt)).toMatchObject({
+        ok: false,
+        code: 'AUTH_STATE_UNAVAILABLE',
+      })
     })
   })
 
@@ -109,28 +150,40 @@ describe('createAuthService', () => {
       return res
     }
 
-    it('calls next with valid Bearer token', () => {
+    it('calls next with valid Bearer token', async () => {
       const authService = createTestAuth()
       const { token } = authService.createAdminToken()
       const next = vi.fn()
-      authService.requireAdminAuth(mockReq(`Bearer ${token}`), mockRes(), next)
+      await authService.requireAdminAuth(mockReq(`Bearer ${token}`), mockRes(), next)
       expect(next).toHaveBeenCalled()
     })
 
-    it('returns 503 when not configured', () => {
+    it('returns 503 when not configured', async () => {
       const unconfigured = createTestAuth({ adminPassword: '', adminTokenSecret: '' })
       const next = vi.fn()
       const res = mockRes()
-      unconfigured.requireAdminAuth(mockReq('Bearer abc'), res, next)
+      await unconfigured.requireAdminAuth(mockReq('Bearer abc'), res, next)
       expect(res._status).toBe(503)
     })
 
-    it('returns 401 for invalid token', () => {
+    it('returns 401 for invalid token', async () => {
       const authService = createTestAuth()
       const next = vi.fn()
       const res = mockRes()
-      authService.requireAdminAuth(mockReq('Bearer invalid.token.here'), res, next)
+      await authService.requireAdminAuth(mockReq('Bearer invalid.token.here'), res, next)
       expect(res._status).toBe(401)
+    })
+
+    it('returns 503 instead of 401 when the revocation store is down', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      const authService = createTestAuth({
+        revocationStore: { isRevoked: vi.fn().mockRejectedValue(new Error('DB down')) },
+      })
+      const { token } = authService.createAdminToken()
+      const res = mockRes()
+      await authService.requireAdminAuth(mockReq(`Bearer ${token}`), res, vi.fn())
+      expect(res._status).toBe(503)
+      expect(res._body.code).toBe('AUTH_STATE_UNAVAILABLE')
     })
   })
 })

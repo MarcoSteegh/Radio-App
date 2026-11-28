@@ -1,5 +1,6 @@
 import { pool } from '../db.js'
 import { sendApiError, normalizeText } from '../middleware/helpers.js'
+import { getEgressSnapshot } from '../middleware/egressMetrics.js'
 
 function sanitizeObservabilityProps(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
@@ -239,6 +240,17 @@ export function createAdminObservabilityRoutes() {
           new Date(Date.now() - (24 * 60 * 60 * 1000)),
         ],
       })
+
+      const [northStarRows] = await pool.query(
+        `
+        SELECT
+          COUNT(DISTINCT CASE WHEN event_name = 'app_open' AND session_id <> '' THEN session_id END) AS app_open_sessions,
+          COUNT(DISTINCT CASE WHEN event_name = 'play_3min' AND session_id <> '' THEN session_id END) AS engaged_sessions
+        FROM analytics_events
+        WHERE occurred_at >= (NOW() - INTERVAL 24 HOUR)
+          AND event_name IN ('app_open', 'play_3min')
+        `,
+      )
 
       const [activationRows] = await pool.query(
         `
@@ -492,6 +504,13 @@ export function createAdminObservabilityRoutes() {
           funnelCompletenessSeries7d,
           endpointErrorRates,
           sla,
+          egress: getEgressSnapshot(),
+          northStar: {
+            name: 'engaged_listen_rate',
+            appOpenSessions: Number(northStarRows[0]?.app_open_sessions ?? 0),
+            engagedSessions: Number(northStarRows[0]?.engaged_sessions ?? 0),
+            ratePct: toPct(northStarRows[0]?.engaged_sessions, northStarRows[0]?.app_open_sessions),
+          },
           kpis: {
             activation: {
               appOpenSessions: activationAppOpenSessions,

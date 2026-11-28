@@ -1,5 +1,12 @@
 import crypto from 'node:crypto'
 import { sendApiError, normalizeText, parseCookies } from './helpers.js'
+import { createMemoryRevocationStore } from './tokenRevocationStore.js'
+
+const AUTH_STATE_UNAVAILABLE = {
+  ok: false,
+  code: 'AUTH_STATE_UNAVAILABLE',
+  message: 'Admin auth state is temporarily unavailable. Try again shortly.',
+}
 
 export function createAuthService({
   adminUsername,
@@ -10,8 +17,11 @@ export function createAuthService({
   adminCookieSecure,
   adminCookieSameSite,
   adminCookiePath,
+  revocationStore,
 }) {
-  const revokedAdminTokens = new Map()
+  // Memory is the default for dev/tests; index.js injects the shared MySQL
+  // store so one API replica cannot keep a token alive after another revokes it.
+  const tokenRevocations = revocationStore ?? createMemoryRevocationStore()
 
   // Hash both sides once: timingSafeEqual on equal-length digests avoids both
   // the old 256-byte truncation (two long passwords could compare equal after
@@ -25,14 +35,6 @@ export function createAuthService({
   const configuredUsernameHash = typeof adminUsername === 'string' ? digest(adminUsername) : null
   const configuredPasswordHash =
     typeof adminPassword === 'string' && adminPassword ? digest(adminPassword) : null
-
-  function cleanupRevokedAdminTokens(now) {
-    for (const [signature, expiresAt] of revokedAdminTokens.entries()) {
-      if (expiresAt <= now) {
-        revokedAdminTokens.delete(signature)
-      }
-    }
-  }
 
   function toBase64Url(input) {
     return Buffer.from(input)
@@ -66,7 +68,7 @@ export function createAuthService({
     }
   }
 
-  function verifyAdminToken(token) {
+  async function verifyAdminToken(token) {
     if (!token || !token.includes('.')) {
       return { ok: false, code: 'UNAUTHORIZED', message: 'Missing or invalid token.' }
     }
@@ -90,34 +92,45 @@ export function createAuthService({
       return { ok: false, code: 'UNAUTHORIZED', message: 'Invalid token signature.' }
     }
 
+    let payload
     try {
-      const payload = JSON.parse(Buffer.from(payloadEncoded, 'base64url').toString('utf8'))
-      if (payload.sub !== adminUsername || payload.role !== 'admin') {
-        return { ok: false, code: 'UNAUTHORIZED', message: 'Invalid token payload.' }
-      }
-
-      const expiresAt = Number(payload.exp)
-      if (!payload.exp || Date.now() > expiresAt) {
-        return { ok: false, code: 'TOKEN_EXPIRED', message: 'Admin token expired.' }
-      }
-
-      cleanupRevokedAdminTokens(Date.now())
-      if (revokedAdminTokens.has(signature)) {
-        return { ok: false, code: 'TOKEN_REVOKED', message: 'Admin token has been revoked.' }
-      }
-
-      return { ok: true, payload, signature, expiresAt }
+      payload = JSON.parse(Buffer.from(payloadEncoded, 'base64url').toString('utf8'))
     } catch {
       return { ok: false, code: 'UNAUTHORIZED', message: 'Invalid token payload.' }
     }
+
+    if (payload.sub !== adminUsername || payload.role !== 'admin') {
+      return { ok: false, code: 'UNAUTHORIZED', message: 'Invalid token payload.' }
+    }
+
+    const expiresAt = Number(payload.exp)
+    if (!payload.exp || Date.now() > expiresAt) {
+      return { ok: false, code: 'TOKEN_EXPIRED', message: 'Admin token expired.' }
+    }
+
+    // Fail closed: if revocation state cannot be read we must not treat a
+    // possibly revoked token as valid, even on a replica with a healthy HMAC.
+    try {
+      if (await tokenRevocations.isRevoked(signature)) {
+        return { ok: false, code: 'TOKEN_REVOKED', message: 'Admin token has been revoked.' }
+      }
+    } catch (error) {
+      console.error('Failed to read admin token revocation state:', error)
+      return AUTH_STATE_UNAVAILABLE
+    }
+
+    return { ok: true, payload, signature, expiresAt }
   }
 
-  function revokeAdminTokenSignature(signature, expiresAt) {
-    if (!signature || !Number.isFinite(expiresAt)) {
-      return
+  async function revokeAdminTokenSignature(signature, expiresAt) {
+    if (!signature || !Number.isFinite(expiresAt)) return { ok: true }
+    try {
+      await tokenRevocations.revoke(signature, expiresAt)
+      return { ok: true }
+    } catch (error) {
+      console.error('Failed to persist admin token revocation:', error)
+      return AUTH_STATE_UNAVAILABLE
     }
-    revokedAdminTokens.set(signature, expiresAt)
-    cleanupRevokedAdminTokens(Date.now())
   }
 
   function setAdminSessionCookie(res, token, expiresAt) {
@@ -158,7 +171,7 @@ export function createAuthService({
     res.setHeader('Set-Cookie', parts.join('; '))
   }
 
-  function requireAdminAuth(req, res, next) {
+  async function requireAdminAuth(req, res, next) {
     if (!adminPassword || !adminTokenSecret) {
       sendApiError(res, 503, 'ADMIN_AUTH_NOT_CONFIGURED', 'Admin auth is not configured on this server.')
       return
@@ -172,9 +185,17 @@ export function createAuthService({
     const cookieToken = normalizeText(cookies[adminCookieName], 2000)
     const token = bearerToken || cookieToken
 
-    const verification = verifyAdminToken(token)
+    let verification
+    try {
+      verification = await verifyAdminToken(token)
+    } catch (error) {
+      console.error('Unexpected error during admin token verification:', error)
+      sendApiError(res, 503, AUTH_STATE_UNAVAILABLE.code, AUTH_STATE_UNAVAILABLE.message)
+      return
+    }
+
     if (!verification.ok) {
-      sendApiError(res, 401, verification.code, verification.message)
+      sendApiError(res, verification.code === 'AUTH_STATE_UNAVAILABLE' ? 503 : 401, verification.code, verification.message)
       return
     }
 
@@ -207,6 +228,7 @@ export function createAuthService({
     clearAdminSessionCookie,
     requireAdminAuth,
     verifyCredentials,
+    cookieName: adminCookieName,
     isConfigured: () => Boolean(adminPassword && adminTokenSecret),
   }
 }

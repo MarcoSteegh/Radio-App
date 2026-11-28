@@ -11,6 +11,9 @@ import { createRateLimitStoreFromEnv } from './middleware/rateLimitStore.js'
 import { createSLAMiddleware } from './middleware/sla.js'
 import { createServiceKeyMiddleware } from './middleware/serviceKey.js'
 import { createAuthService } from './middleware/auth.js'
+import { createMysqlRevocationStore } from './middleware/tokenRevocationStore.js'
+import { createMysqlAuthAuditLog } from './middleware/authAuditLog.js'
+import { INSTANCE_ID } from './middleware/instanceIdentity.js'
 import { createImageProxy } from './routes/imageProxy.js'
 import { createImageCache } from './routes/imageCache.js'
 import { createStationRoutes } from './routes/stations.js'
@@ -157,6 +160,12 @@ const imageProxyAllowedHosts = IMAGE_PROXY_ALLOWED_HOSTS
   .filter(Boolean)
 
 // ─── Auth Service ───────────────────────────────────────────────────────────
+// Revocation and the audit trail are shared via MySQL: an in-memory Map would
+// let a revoked token stay valid on another replica. Migrations 004/005 create
+// both tables before the server accepts traffic.
+const adminTokenRevocations = createMysqlRevocationStore(pool)
+const adminAuthAuditLog = createMysqlAuthAuditLog(pool)
+
 const authService = createAuthService({
   adminUsername: ADMIN_USERNAME,
   adminPassword: ADMIN_PASSWORD,
@@ -166,6 +175,7 @@ const authService = createAuthService({
   adminCookieSecure: ADMIN_COOKIE_SECURE,
   adminCookieSameSite: ADMIN_COOKIE_SAME_SITE,
   adminCookiePath: ADMIN_COOKIE_PATH,
+  revocationStore: adminTokenRevocations,
 })
 
 // ─── Rate Limiters ──────────────────────────────────────────────────────────
@@ -224,7 +234,7 @@ const adminSubmissionRoutes = createAdminSubmissionRoutes({ trustForwardedFor })
 const observabilityRoutes = createObservabilityRoutes()
 const adminObservabilityRoutes = createAdminObservabilityRoutes()
 const healthRoute = createHealthRoute(APP_VERSION)
-const adminAuthRoutes = createAdminAuthRoutes(authService)
+const adminAuthRoutes = createAdminAuthRoutes(authService, adminAuthAuditLog)
 const bulkUpsertRoute = createBulkUpsertRoute()
 const imageProxy = createImageProxy({
   imageProxyCache,
@@ -247,6 +257,7 @@ app.post('/api/admin/login', enforceAdminLoginRateLimit, adminAuthRoutes.login)
 app.get('/api/admin/auth-status', adminAuthRoutes.authStatusUnprotected)
 app.post('/api/admin/refresh', authService.requireAdminAuth, adminAuthRoutes.refresh)
 app.post('/api/admin/logout', authService.requireAdminAuth, adminAuthRoutes.logout)
+app.get('/api/admin/auth/audit', authService.requireAdminAuth, adminAuthRoutes.getAuditLog)
 
 // ─── Audio Proxy ─────────────────────────────────────────────────────────────
 const audioProxy = createAudioProxy({ rateLimiter: enforceAudioProxyRateLimit })
@@ -280,6 +291,7 @@ app.get('/api/admin/observability/summary', authService.requireAdminAuth, async 
     : Number((Math.max(0, serverAvailabilityPct - SLA_TARGET) / (100 - SLA_TARGET) * 100).toFixed(2))
 
   res.locals.sla = {
+    instance_id: INSTANCE_ID,
     target_pct: SLA_TARGET,
     availability_pct: serverAvailabilityPct,
     error_budget_remaining_pct: errorBudgetRemainingPct,
