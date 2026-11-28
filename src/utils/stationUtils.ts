@@ -1,79 +1,11 @@
 import type { Station } from '../types/station'
+import { stationSchema } from '../../shared/contracts.js'
 
-function isStation(value: unknown): value is Record<string, unknown> {
-  if (!value || typeof value !== 'object') {
-    return false
-  }
-
-  return true
-}
-
-function toNullableNumber(value: unknown): number | null {
-  if (value === null || value === undefined || value === '') {
-    return null
-  }
-
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return value
-  }
-
-  if (typeof value === 'string') {
-    const parsed = Number(value)
-    return Number.isFinite(parsed) ? parsed : null
-  }
-
-  return null
-}
-
-function toNumberWithDefault(value: unknown, fallback: number): number {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return value
-  }
-
-  if (typeof value === 'string') {
-    const parsed = Number(value)
-    return Number.isFinite(parsed) ? parsed : fallback
-  }
-
-  return fallback
-}
-
+// Coercion and defaults live in the shared zod contract; this helper is just
+// the "parse or ignore" boundary used by localStorage and third-party data.
 export function sanitizeStation(value: unknown): Station | null {
-  if (!isStation(value)) {
-    return null
-  }
-
-  const stationuuid = value.stationuuid
-  const name = value.name
-  const urlResolved = value.url_resolved
-
-  if (
-    typeof stationuuid !== 'string' ||
-    !stationuuid ||
-    typeof name !== 'string' ||
-    !name ||
-    typeof urlResolved !== 'string' ||
-    !urlResolved
-  ) {
-    return null
-  }
-
-  return {
-    stationuuid,
-    name,
-    country: typeof value.country === 'string' ? value.country : 'Unknown',
-    state: typeof value.state === 'string' ? value.state : '',
-    favicon: typeof value.favicon === 'string' ? value.favicon : '',
-    url_resolved: urlResolved,
-    language: typeof value.language === 'string' ? value.language : '',
-    tags: typeof value.tags === 'string' ? value.tags : '',
-    votes: toNumberWithDefault(value.votes, 0),
-    clickcount: toNumberWithDefault(value.clickcount, 0),
-    lastcheckok: toNumberWithDefault(value.lastcheckok, 1),
-    geo_lat: toNullableNumber(value.geo_lat),
-    geo_long: toNullableNumber(value.geo_long),
-    ...(value.isFallback === true ? { isFallback: true } : {}),
-  }
+  const result = stationSchema.safeParse(value)
+  return result.success ? result.data : null
 }
 
 export function isFallbackStation(station: Station): boolean {
@@ -134,7 +66,7 @@ export function findFallbackStation(failed: Station, candidates: Station[]): Sta
   const failedLong = failed.geo_long
   const hasGeo = failedLat != null && failedLong != null
   let bestScore = -Infinity
-  let best = available[0]
+  let best: Station | undefined
 
   for (const candidate of available) {
     let score = 0
@@ -154,10 +86,10 @@ export function findFallbackStation(failed: Station, candidates: Station[]): Sta
       score -= dist / 500
     }
 
-    if (score > bestScore) { bestScore = score; best = candidate }
+    if (best === undefined || score > bestScore) { bestScore = score; best = candidate }
   }
 
-  return best
+  return best ?? null
 }
 
 export function distanceInKm(

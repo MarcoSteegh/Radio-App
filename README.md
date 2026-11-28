@@ -47,6 +47,7 @@ AI-aanbevelingen zijn uitgesteld; zie "Deployment-verhaal".
 - MySQL (lokaal via XAMPP; productie via docker-compose)
 - Leaflet
 - React-Leaflet
+- Zod (gedeeld API-contract tussen server en client)
 - ESLint
 
 ## Deployment-verhaal
@@ -89,6 +90,26 @@ dubbel uitvoeren.
 - `npm run lint`: lint checks.
 - `npm test`: unit- en integratietests.
 - `npm run preview`: preview van productie build.
+- `npm run test:e2e`: Playwright-tests; artifacts gaan naar `test-results-e2e/`.
+
+## Kwaliteit en observability
+
+`shared/contracts.js` is de enige bron van waarheid voor het API-contract.
+Server en client importeren dezelfde zod-schemas, zodat veldnamen en coercies
+niet uit elkaar kunnen groeien. Een clientresponse die het schema niet haalt,
+wordt geweigerd met `INVALID_RESPONSE` in plaats van stil verkeerd te worden
+geïnterpreteerd. De app compileert met `strict`, `noUncheckedIndexedAccess` en
+`exactOptionalPropertyTypes`.
+
+`src/lib/correlation.ts` geeft elke browsertab één anonieme id. Die id gaat als
+`sessionId` mee met analytics-events en error-reports en als `correlation_id`
+tag (plus session context) naar Sentry. Er worden geen gebruikersgegevens of
+IP-adressen in opgeslagen; de bestaande `session_id`-kolommen en
+admin-endpoints blijven ongewijzigd.
+
+De audio-proxy wordt naast mocked unittests ook met echte HTTP-servers getest:
+streaming, CORS/preflight, backpressure, byte-limiet en idle-timeout lopen over
+echte Express- en Node-sockets.
 
 ## Starten
 

@@ -1,5 +1,6 @@
 import { pool } from '../db.js'
-import { sendApiError, parseOffset, parseLimit, normalizeText } from '../middleware/helpers.js'
+import { sendApiError, parseOffset, parseLimit } from '../middleware/helpers.js'
+import { stationListSchema } from '../../shared/contracts.js'
 
 export function createStationRoutes() {
   async function searchStations(req, res) {
@@ -27,7 +28,13 @@ export function createStationRoutes() {
       params.offset = offset
 
       const [rows] = await pool.query(sql, params)
-      res.json(rows)
+      const parsed = stationListSchema.safeParse(rows)
+      if (!parsed.success) {
+        console.error('[stations] invalid station row:', parsed.error.issues[0])
+        sendApiError(res, 500, 'INVALID_STATION_DATA', 'Failed to validate station data.')
+        return
+      }
+      res.json(parsed.data)
     } catch (error) {
       console.error('[stations] searchStations error:', error.message)
       sendApiError(res, 500, 'DB_ERROR', 'Failed to search stations.')
@@ -75,7 +82,13 @@ export function createStationRoutes() {
         { limit, offset },
       )
 
-      res.json(rows)
+      const parsed = stationListSchema.safeParse(rows)
+      if (!parsed.success) {
+        console.error('[stations] invalid geo station row:', parsed.error.issues[0])
+        sendApiError(res, 500, 'INVALID_STATION_DATA', 'Failed to validate station data.')
+        return
+      }
+      res.json(parsed.data)
     } catch (error) {
       console.error('[stations] getGeoStations error:', error.message)
       sendApiError(res, 500, 'DB_ERROR', 'Failed to load stations.')

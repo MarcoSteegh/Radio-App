@@ -51,6 +51,9 @@ describe('FilterCombobox', () => {
     const { onChange } = renderCombobox()
     const { trigger, input } = openCombobox()
     const [allOption, firstOption, lastOption] = screen.getAllByRole('option')
+    if (!allOption || !firstOption || !lastOption) {
+      throw new Error('Expected the combobox to render three options.')
+    }
 
     fireEvent.keyDown(input, { key: 'ArrowDown' })
     expect(input).toHaveAttribute('aria-activedescendant', allOption.id)

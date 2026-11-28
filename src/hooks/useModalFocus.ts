@@ -56,6 +56,12 @@ export function useModalFocus(
 
       const first = focusable[0]
       const last = focusable[focusable.length - 1]
+      if (!first || !last) {
+        event.preventDefault()
+        containerRef.current?.focus()
+        return
+      }
+
       const active = document.activeElement
 
       if (event.shiftKey && (active === first || !containerRef.current?.contains(active))) {

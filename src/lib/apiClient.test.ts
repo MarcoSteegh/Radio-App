@@ -124,7 +124,7 @@ describe('API base URL', () => {
 
     await fetchWithoutBase({ term: 'jazz', offset: 0, limit: 5 })
 
-    const url = fetchMock.mock.calls[0][0] as string
+    const url = fetchMock.mock.calls[0]?.[0] as string
     expect(url).toMatch(/^\/api\/stations\/search\?/)
     expect(url).not.toContain('localhost')
     vi.unstubAllEnvs()
@@ -343,5 +343,26 @@ describe('request() error code extraction', () => {
     expect(err).toBeInstanceOf(ApiError)
     expect((err as ApiError).code).toBe('DUPLICATE_URL')
     expect((err as ApiError).message).toBe('Duplicate URL')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Shared contract enforcement
+// ---------------------------------------------------------------------------
+describe('request() response validation', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
+  it('rejects a 200 response that does not match the shared station schema', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(okResponse([{ nope: true }]))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(fetchStations({ term: '', offset: 0, limit: 5 })).rejects.toMatchObject({
+      code: 'INVALID_RESPONSE',
+      status: 200,
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 })

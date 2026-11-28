@@ -26,6 +26,18 @@ gebruikt [SemVer](https://semver.org/). De actuele versie staat in
   admin-samenvatting, plus nginx/Caddy reverse-proxyvoorbeelden in `README.md`.
 - CI secret-scanning (`scripts/check-secrets.mjs`) en
   `npm audit --audit-level=high` als blokkerende stappen.
+- Eén gedeeld zod-contract in `shared/contracts.js` voor server en client.
+  De API valideert stations en submissions met dezelfde schemas die de client
+  gebruikt; een response die niet matcht faalt closed met `INVALID_RESPONSE`.
+- Striktere TypeScript-instellingen (`strict`, `noUncheckedIndexedAccess`,
+  `exactOptionalPropertyTypes`) voor zowel de app- als de node-configuratie.
+- Playback in `useAudio` is een discriminated-union-state machine met
+  request-id's: late media-events en source-switches kunnen niet langer een
+  ongeldige combinatie van `playing`, `buffering` en `autoPlayBlocked` geven.
+- Eén anonieme correlatie-id per tab (`src/lib/correlation.ts`), gedeeld door
+  `trackEvent`, `trackError` en Sentry (`correlation_id` tag + session context).
+- Echte HTTP-integratietests voor de audio-proxy over Express en Node-sockets:
+  streaming, CORS/preflight, backpressure, byte-cap en idle-timeout.
 
 ### Changed
 
@@ -39,6 +51,10 @@ gebruikt [SemVer](https://semver.org/). De actuele versie staat in
 - Dependency-updates via `npm audit fix`: High/Critical (o.a. `proxy-addr` en
   `vite`) zijn weg; 4 moderate dev-only findings blijven in
   `vite-plugin-pwa` -> `workbox-build` -> `glob`/`minimatch`.
+- `zod` is een directe dependency; handmatige, uiteengegroeide validators voor
+  stations en submissions zijn vervangen door het gedeelde contract.
+- Analytics-events gebruiken de gedeelde correlatie-id als `sessionId`; de
+  bestaande databasekolommen en admin-endpoints blijven ongewijzigd.
 
 ## [0.1.0] – 2026-11-28
 

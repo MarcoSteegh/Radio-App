@@ -118,7 +118,7 @@ const VirtualStationRows = memo(function VirtualStationRows({
               station={station}
               isSelected={station.stationuuid === selectedStation?.stationuuid}
               isFavorite={favoriteIdSet.has(station.stationuuid)}
-              subtitle={subtitleFor?.(station)}
+              {...(subtitleFor ? { subtitle: subtitleFor(station) } : {})}
               onSelect={() => onSelectStation(station)}
               onToggleFavorite={() => onToggleFavorite(station)}
             />

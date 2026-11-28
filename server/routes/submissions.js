@@ -1,35 +1,23 @@
 import { pool } from '../db.js'
 import { sendApiError, normalizeText, getClientIdentifier, parseOffset, parseLimit } from '../middleware/helpers.js'
+import { submissionPayloadSchema } from '../../shared/contracts.js'
 
 function validateSubmissionPayload(body) {
-  const name = normalizeText(body?.name, 400)
-  const urlResolved = normalizeText(body?.url_resolved, 500)
-  const country = normalizeText(body?.country, 100)
-  const language = normalizeText(body?.language, 200)
-  const tags = normalizeText(body?.tags, 500)
-  const favicon = normalizeText(body?.favicon, 500)
-  const userNote = normalizeText(body?.user_note, 500)
-
-  if (!name) {
-    return { ok: false, errorCode: 'INVALID_PAYLOAD', errorMessage: 'Name is required.' }
+  // The same schema validates the client payload and the server boundary.
+  const result = submissionPayloadSchema.safeParse(body ?? {})
+  if (!result.success) {
+    const firstIssue = result.error.issues[0]
+    const urlProblem = firstIssue?.path?.[0] === 'url_resolved'
+    return {
+      ok: false,
+      errorCode: 'INVALID_PAYLOAD',
+      errorMessage: urlProblem
+        ? 'A valid http/https url_resolved is required.'
+        : 'Name is required.',
+    }
   }
 
-  if (!/^https?:\/\//i.test(urlResolved)) {
-    return { ok: false, errorCode: 'INVALID_PAYLOAD', errorMessage: 'A valid http/https url_resolved is required.' }
-  }
-
-  return {
-    ok: true,
-    data: {
-      name,
-      url_resolved: urlResolved,
-      country,
-      language,
-      tags,
-      favicon,
-      user_note: userNote,
-    },
-  }
+  return { ok: true, data: result.data }
 }
 
 export function createSubmissionRoutes({ trustForwardedFor = false } = {}) {

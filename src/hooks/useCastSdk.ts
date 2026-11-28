@@ -66,6 +66,13 @@ export function useCastSdk(): CastSdkState {
     }
 
     const previousCastCallback = castWindow.__onGCastApiAvailable
+    const restoreCastCallback = () => {
+      if (previousCastCallback) {
+        castWindow.__onGCastApiAvailable = previousCastCallback
+      } else {
+        delete castWindow.__onGCastApiAvailable
+      }
+    }
     const castReadyCallback = (isAvailable: boolean) => {
       previousCastCallback?.(isAvailable)
       if (!isMounted) return
@@ -88,7 +95,7 @@ export function useCastSdk(): CastSdkState {
       return () => {
         isMounted = false
         if (castWindow.__onGCastApiAvailable === castReadyCallback) {
-          castWindow.__onGCastApiAvailable = previousCastCallback
+          restoreCastCallback()
         }
       }
     }
@@ -101,7 +108,7 @@ export function useCastSdk(): CastSdkState {
       return () => {
         isMounted = false
         if (castWindow.__onGCastApiAvailable === castReadyCallback) {
-          castWindow.__onGCastApiAvailable = previousCastCallback
+          restoreCastCallback()
         }
       }
     }
@@ -125,7 +132,7 @@ export function useCastSdk(): CastSdkState {
       isMounted = false
       script.removeEventListener('error', onError)
       if (castWindow.__onGCastApiAvailable === castReadyCallback) {
-        castWindow.__onGCastApiAvailable = previousCastCallback
+        restoreCastCallback()
       }
     }
   }, [])

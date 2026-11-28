@@ -1,28 +1,14 @@
+import { getCorrelationId } from './correlation'
+
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL as string
 const OBSERVABILITY_DEFAULT_ENABLED = import.meta.env.DEV ? 'false' : 'true'
 const OBSERVABILITY_ENABLED =
   String(import.meta.env.VITE_OBSERVABILITY_ENABLED ?? OBSERVABILITY_DEFAULT_ENABLED).toLowerCase() === 'true'
-const SESSION_KEY = 'world-radio-explorer-observability-session-id'
 const pendingEvents: unknown[] = []
 let flushTimer: ReturnType<typeof setTimeout> | null = null
 
 const FLUSH_INTERVAL_MS = 5000
 const MAX_BATCH_SIZE = 20
-
-function getSessionId() {
-  const existing = sessionStorage.getItem(SESSION_KEY)
-  if (existing) {
-    return existing
-  }
-
-  const next =
-    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? crypto.randomUUID()
-      : `${Date.now()}-${Math.random().toString(36).slice(2)}`
-
-  sessionStorage.setItem(SESSION_KEY, next)
-  return next
-}
 
 function flushEvents() {
   if (flushTimer) {
@@ -70,7 +56,7 @@ export function trackEvent(eventName: string, properties: Record<string, unknown
 
   pendingEvents.push({
     eventName,
-    sessionId: getSessionId(),
+    sessionId: getCorrelationId(),
     page: window.location.pathname,
     occurredAt: Date.now(),
     properties,
@@ -81,7 +67,7 @@ export function trackEvent(eventName: string, properties: Record<string, unknown
   }
 }
 
-function trackError(params: {
+export function trackError(params: {
   source: string
   message: string
   stack?: string
@@ -94,7 +80,7 @@ function trackError(params: {
     message: params.message,
     stack: params.stack ?? '',
     context: params.context ?? {},
-    sessionId: getSessionId(),
+    sessionId: getCorrelationId(),
     page: window.location.pathname,
   })
 }

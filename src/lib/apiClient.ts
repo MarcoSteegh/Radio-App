@@ -1,4 +1,18 @@
+import type { ZodType } from 'zod'
 import type { Station } from '../types/station'
+import type {
+  AdminLoginResponse,
+  AdminSubmission,
+  StationSubmissionPayload,
+} from '../../shared/contracts.js'
+
+export type { AdminLoginResponse, AdminSubmission }
+import {
+  adminLoginResponseSchema,
+  adminSubmissionListSchema,
+  stationListSchema,
+  submissionResultSchema,
+} from '../../shared/contracts.js'
 import { trackApiOutcome, trackEvent } from './observability'
 
 type RequestOptions = {
@@ -15,36 +29,6 @@ type ApiErrorContext =
   | 'admin'
   | 'submission'
   | 'generic'
-
-type StationSubmissionPayload = {
-  name: string
-  url_resolved: string
-  country: string
-  language: string
-  tags: string
-  favicon: string
-  user_note: string
-}
-
-export type AdminSubmission = {
-  id: number
-  stationuuid: string
-  name: string
-  country: string
-  state: string
-  favicon: string
-  url_resolved: string
-  language: string
-  tags: string
-  user_note: string
-  approved: number
-  submitted_at: string
-}
-
-export type AdminLoginResponse = {
-  authenticated: boolean
-  expiresAt: number
-}
 
 export type ObservabilityEventCount = {
   event_name: string
@@ -124,7 +108,9 @@ export class ApiError extends Error {
     super(message)
     this.name = 'ApiError'
     this.status = status
-    this.code = code
+    if (code !== undefined) {
+      this.code = code
+    }
   }
 }
 
@@ -138,6 +124,15 @@ const MAX_GET_RETRIES = 2
 // VITE_API_BASE_URL to an absolute URL for a genuinely separate API host.
 const API_BASE_URL = ((import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim() || '/api')
   .replace(/\/+$/, '')
+
+// Telemetry must not inherit the querystring or per-record ids: the server
+// normalizes SLA paths the same way, so one route stays one metric bucket.
+function normalizeApiPath(path: string): string {
+  const withoutQuery = path.split('?')[0] ?? path
+  return withoutQuery
+    .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, ':id')
+    .replace(/\/\d+(?=\/|$)/g, '/:id')
+}
 
 function buildUrl(path: string, query?: Record<string, string | number | undefined>) {
   const url = `${API_BASE_URL}${path}`
@@ -264,9 +259,16 @@ export function getApiErrorUserMessage(error: unknown, context: ApiErrorContext 
   return 'Er ging iets mis bij het laden. Probeer opnieuw. (E-APP-01)'
 }
 
-async function request<T>(path: string, options: RequestOptions = {}, query?: Record<string, string | number | undefined>): Promise<T> {
+async function request<T>(
+  path: string,
+  options: RequestOptions = {},
+  query?: Record<string, string | number | undefined>,
+  responseSchema?: ZodType<T>,
+): Promise<T> {
+  const endpoint = normalizeApiPath(path)
   const method = options.method ?? 'GET'
   const hasBody = options.body !== undefined
+  const body = hasBody ? JSON.stringify(options.body) : undefined
   const timeoutMs = options.timeoutMs ?? getDefaultTimeoutMs(path)
   const maxRetries = getMaxRetries(method)
   const requestHeaders: Record<string, string> = {
@@ -283,12 +285,13 @@ async function request<T>(path: string, options: RequestOptions = {}, query?: Re
     }, timeoutMs)
 
     try {
+      const combinedSignal = createCombinedAbortSignal([options.signal, timeoutController.signal])
       const response = await fetch(buildUrl(path, query), {
         method,
         credentials: shouldIncludeCredentials(path) ? 'include' : 'same-origin',
         headers: requestHeaders,
-        body: hasBody ? JSON.stringify(options.body) : undefined,
-        signal: createCombinedAbortSignal([options.signal, timeoutController.signal]),
+        ...(body !== undefined ? { body } : {}),
+        ...(combinedSignal ? { signal: combinedSignal } : {}),
       })
 
       if (!response.ok) {
@@ -311,7 +314,7 @@ async function request<T>(path: string, options: RequestOptions = {}, query?: Re
         if (canRetry) {
           const delayMs = backoffDelayMs(attempt)
           trackEvent('api_retry_scheduled', {
-            path,
+            path: endpoint,
             method,
             status: response.status,
             attempt: attempt + 1,
@@ -322,23 +325,40 @@ async function request<T>(path: string, options: RequestOptions = {}, query?: Re
         }
 
         trackApiOutcome({
-          path,
+          path: endpoint,
           method,
           status: response.status,
-          code,
+          ...(code !== undefined ? { code } : {}),
           message,
         })
 
         throw new ApiError(message, response.status, code)
       }
 
+      const rawResponse: unknown = await response.json()
+      if (responseSchema) {
+        const parsed = responseSchema.safeParse(rawResponse)
+        if (!parsed.success) {
+          trackApiOutcome({
+            path: endpoint,
+            method,
+            status: response.status,
+            code: 'INVALID_RESPONSE',
+            message: 'API response did not match the shared contract.',
+          })
+          throw new ApiError('API response did not match the shared contract.', response.status, 'INVALID_RESPONSE')
+        }
+        trackApiOutcome({ path: endpoint, method, status: response.status })
+        return parsed.data
+      }
+
       trackApiOutcome({
-        path,
+        path: endpoint,
         method,
         status: response.status,
       })
 
-      return response.json() as Promise<T>
+      return rawResponse as T
     } catch (error) {
       if (options.signal?.aborted && isAbortError(error)) {
         throw error
@@ -357,7 +377,7 @@ async function request<T>(path: string, options: RequestOptions = {}, query?: Re
       if (canRetry) {
         const delayMs = backoffDelayMs(attempt)
         trackEvent('api_retry_scheduled', {
-          path,
+          path: endpoint,
           method,
           status: 0,
           attempt: attempt + 1,
@@ -374,7 +394,7 @@ async function request<T>(path: string, options: RequestOptions = {}, query?: Re
         : 'Unable to reach API service'
 
       trackApiOutcome({
-        path,
+        path: endpoint,
         method,
         status: 0,
         code,
@@ -395,7 +415,7 @@ export async function probeApiHealth(signal?: AbortSignal): Promise<boolean> {
     const response = await fetch(buildUrl('/health'), {
       method: 'GET',
       credentials: 'same-origin',
-      signal,
+      ...(signal ? { signal } : {}),
     })
     return response.ok
   } catch {
@@ -409,18 +429,18 @@ export async function fetchStations(params: {
   limit: number
   signal?: AbortSignal
 }): Promise<Station[]> {
-  return request<Station[]>('/stations/search', { signal: params.signal }, {
+  return request<Station[]>('/stations/search', params.signal ? { signal: params.signal } : {}, {
     q: params.term,
     offset: params.offset,
     limit: params.limit,
-  })
+  }, stationListSchema)
 }
 
 export async function fetchGeoStations(params: { offset: number; limit: number }): Promise<Station[]> {
   return request<Station[]>('/stations/geo', {}, {
     offset: params.offset,
     limit: params.limit,
-  })
+  }, stationListSchema)
 }
 
 export async function findStationByUrl(url: string): Promise<{ stationuuid: string } | null> {
@@ -431,7 +451,7 @@ export async function submitStation(payload: StationSubmissionPayload): Promise<
   return request<{ id: number; stationuuid: string }>('/submissions', {
     method: 'POST',
     body: payload,
-  })
+  }, undefined, submissionResultSchema)
 }
 
 export async function fetchAdminSubmissions(params: {
@@ -447,6 +467,7 @@ export async function fetchAdminSubmissions(params: {
       offset: params.offset ?? 0,
       limit: params.limit ?? 100,
     },
+    adminSubmissionListSchema,
   )
 }
 
@@ -473,7 +494,7 @@ export async function loginAdmin(params: {
       username: params.username,
       password: params.password,
     },
-  })
+  }, undefined, adminLoginResponseSchema)
 }
 
 export async function logoutAdmin(): Promise<{ ok: boolean }> {

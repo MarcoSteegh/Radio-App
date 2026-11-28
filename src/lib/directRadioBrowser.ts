@@ -6,7 +6,7 @@ const RADIO_BROWSER_BASE = 'https://de1.api.radio-browser.info/json'
 
 async function directFetch<T>(url: string, signal?: AbortSignal): Promise<T> {
   try {
-    const response = await fetch(url, { signal })
+    const response = await fetch(url, signal ? { signal } : {})
     if (!response.ok) {
       throw new Error(`Radio Browser API error: ${response.status}`)
     }

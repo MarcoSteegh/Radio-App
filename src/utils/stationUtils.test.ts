@@ -93,7 +93,7 @@ describe('stationUtils', () => {
 
     const result = parseStoredFavorites(STORAGE_KEY)
     expect(Object.keys(result)).toEqual(['s1'])
-    expect(result.s1.name).toBe('Station 1')
+    expect(result.s1?.name).toBe('Station 1')
   })
 
   it('parseStoredFavorites accepts object-map format and filters invalid entries', () => {
