@@ -1,4 +1,5 @@
 import net from 'node:net'
+import ipaddr from 'ipaddr.js'
 
 export function sendApiError(res, status, code, message) {
   res.status(status).json({ code, message })
@@ -58,40 +59,64 @@ export function parseCookies(req) {
     }
 
     const value = rawValueParts.join('=')
-    acc[name] = decodeURIComponent(value ?? '')
+    // A malformed percent escape is client-controlled input, not a server error.
+    try {
+      acc[name] = decodeURIComponent(value ?? '')
+    } catch {
+      acc[name] = value ?? ''
+    }
     return acc
   }, {})
 }
 
-export function isPrivateIpv4(ip) {
-  const parts = ip.split('.').map((part) => Number(part))
-  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) {
-    return false
-  }
+/** Strip the brackets URL.hostname adds around IPv6 literals. */
+export function normalizeIpLiteral(value) {
+  const raw = String(value ?? '').trim()
+  return raw.startsWith('[') && raw.endsWith(']') ? raw.slice(1, -1) : raw
+}
 
-  if (parts[0] === 10) return true
-  if (parts[0] === 127) return true
-  if (parts[0] === 169 && parts[1] === 254) return true
-  if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true
-  if (parts[0] === 192 && parts[1] === 168) return true
-  if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return true
-  if (parts[0] === 0) return true
-  return false
+// Only globally unicast addresses are considered public. ipaddr.js ranges
+// cover loopback, link-local, unique-local, CGNAT, documentation, ipv4-mapped
+// and the rest of the special-purpose space; a hand-maintained prefix list
+// missed `::ffff:169.254.169.254` and friends.
+function isNonGlobalIp(ip) {
+  try {
+    return ipaddr.parse(ip).range() !== 'unicast'
+  } catch {
+    return true
+  }
+}
+
+export function isPrivateIpv4(ip) {
+  const normalized = normalizeIpLiteral(ip)
+  return net.isIP(normalized) === 4 && isNonGlobalIp(normalized)
 }
 
 export function isPrivateIpv6(ip) {
-  const normalized = ip.toLowerCase()
-  if (normalized === '::1' || normalized === '::') return true
-  if (normalized.startsWith('fc') || normalized.startsWith('fd')) return true
-  if (normalized.startsWith('fe8') || normalized.startsWith('fe9') || normalized.startsWith('fea') || normalized.startsWith('feb')) {
-    return true
+  const normalized = normalizeIpLiteral(ip)
+  return net.isIP(normalized) === 6 && isNonGlobalIp(normalized)
+}
+
+export function isPrivateIp(ip) {
+  const normalized = normalizeIpLiteral(ip)
+  const family = net.isIP(normalized)
+  if (family === 4) return isPrivateIpv4(normalized)
+  if (family === 6) {
+    try {
+      const parsed = ipaddr.parse(normalized)
+      if (parsed.range() === 'ipv4Mapped' || parsed.range() === 'ipv4Compat') {
+        return isNonGlobalIp(parsed.toIPv4Address().toString())
+      }
+    } catch {
+      return true
+    }
+    return isPrivateIpv6(normalized)
   }
   return false
 }
 
-export function isPrivateIp(ip) {
-  const family = net.isIP(ip)
-  if (family === 4) return isPrivateIpv4(ip)
-  if (family === 6) return isPrivateIpv6(ip)
-  return false
+/** True when `ip` is a globally routable literal (and only such literals). */
+export function isPublicIp(ip) {
+  const normalized = normalizeIpLiteral(ip)
+  return net.isIP(normalized) > 0 && !isPrivateIp(normalized)
 }

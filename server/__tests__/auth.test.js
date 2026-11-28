@@ -30,6 +30,20 @@ describe('createAuthService', () => {
     it('returns false for wrong username', () => {
       expect(authService.verifyCredentials('other', 'secret123')).toBe(false)
     })
+
+    it('does not truncate long secrets to a fixed buffer length', () => {
+      const longPassword = 'a'.repeat(300) + 'X'
+      const service = createTestAuth({ adminPassword: longPassword })
+
+      expect(service.verifyCredentials('admin', longPassword)).toBe(true)
+      // Differs only after the old 256-byte cut-off point.
+      expect(service.verifyCredentials('admin', 'a'.repeat(300) + 'Y')).toBe(false)
+    })
+
+    it('rejects non-string input and unconfigured credentials', () => {
+      expect(authService.verifyCredentials(undefined, undefined)).toBe(false)
+      expect(createTestAuth({ adminPassword: '' }).verifyCredentials('admin', '')).toBe(false)
+    })
   })
 
   describe('createAdminToken / verifyAdminToken', () => {

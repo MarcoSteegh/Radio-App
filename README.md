@@ -21,10 +21,33 @@ Een leerproject in React + TypeScript dat een radio-ontdekkingservaring biedt me
 - TypeScript
 - Vite
 - Node.js + Express API
-- MySQL (XAMPP)
+- MySQL (lokaal via XAMPP; productie via docker-compose)
 - Leaflet
 - React-Leaflet
 - ESLint
+
+## Deployment-verhaal
+
+Er is één productiepad: **docker-compose** (Dockerfile bouwt de frontend en
+Express selfhost `dist/`). XAMPP/lokale MySQL is uitsluitend voor lokale
+development; wijzig `docker-compose.yml` + `Dockerfile` voor
+productiewijzigingen, niet een tweede mechanisme.
+
+Bij horizontale schaling (>1 API-replica) deelt de rate limiter state via
+Redis: zet `RATE_LIMIT_STORE=redis`, `REDIS_URL=redis://redis:6379`, start de
+redis-service met `--profile shared-state` en installeer `ioredis`. Zonder
+Redis blijft limiting in-process (single instance). De limiter faalt standaard
+OPEN bij een store-storing; `RATE_LIMIT_FAIL_CLOSED=true` geeft dan 503.
+De beveiligingsgevoelige limiters (image/audio-proxy en admin-login) falen
+altijd CLOSED (503), zodat een store-storing geen open proxy of onbeveiligde
+login oplevert.
+
+Andere state blijft bewust process-local en wordt niet gedeeld via Redis:
+SLA-metrics, ingetrokken admin-tokens, de image-proxy cache en het
+block-log. Met meerdere replicas ziet elk proces dus alleen zijn eigen
+verzoeken en intrekkingen; gebruik één replica of een externe opslag als dat
+niet acceptable is. Migraties draaien onder een MySQL advisory lock, zodat
+gelijktijdig startende replicas dezelfde migratie niet dubbel uitvoeren.
 
 ## Scripts
 
@@ -187,6 +210,16 @@ Deze endpoints vereisen een geldige admin sessiecookie.
 `GET /api/audio-proxy` gebruikt dezelfde redirect-validatie: maximaal 3 hops,
 elke hop opnieuw gecheckt op private/lokale adressen en alleen http/https.
 
+## SLA-metrics
+
+De SLA-middleware (`server/middleware/sla.js`) houdt per endpoint een
+ring-buffer bij van de laatste 2000 requests binnen 24 uur en levert daarop
+availability, p95-latency en een error-budget aan `/api/health` en
+`/api/admin/observability/summary` (target: 99,5%). Paden worden genormaliseerd
+(UUID's, hex- en numerieke id's worden `:id`), zodat elke route één bucket
+krijgt in plaats van één per station of submission. Deze metrics zijn
+process-local (zie "Deployment-verhaal").
+
 ## Observability
 
 - Events worden door de frontend gebatch (`POST /api/observability/events` met
@@ -242,7 +275,9 @@ Voorbeeld:
 
 ## Rate limit configuratie (gecentraliseerd)
 
-Alle API-rate limits gebruiken één gedeelde limiter. Voor de audio proxy:
+Alle API-rate limits gebruiken één gedeelde limiter met een pluggable store
+(`server/middleware/rateLimitStore.js`; in-memory of Redis, zie
+"Deployment-verhaal"). Voor de audio proxy:
 
 - `AUDIO_PROXY_RATE_LIMIT_WINDOW_MS` (default `60000`)
 - `AUDIO_PROXY_RATE_LIMIT_MAX` (default `30`)

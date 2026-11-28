@@ -82,8 +82,13 @@ export function useFavorites() {
     })
   }, [])
 
-  const favoriteIdSet = useMemo(() => new Set(Object.keys(favoritesById)), [favoritesById])
+  // favoritesById is the single source of truth; the list and the id-set are
+  // derived views computed once per favorites change (not per consumer render).
   const favoriteStations = useMemo(() => Object.values(favoritesById), [favoritesById])
+  const favoriteIdSet = useMemo(
+    () => new Set(favoriteStations.map((station) => station.stationuuid)),
+    [favoriteStations],
+  )
 
   return {
     favoritesById,

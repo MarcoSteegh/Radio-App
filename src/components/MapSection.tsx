@@ -19,16 +19,21 @@ function escapeHtml(input: string): string {
     .replace(/'/g, '&#39;')
 }
 
-function FlyToUserLocation({ location }: { location: { lat: number; lng: number } | null }) {
+function FlyToUserLocation({
+  location,
+  requestKey,
+}: {
+  location: { lat: number; lng: number } | null
+  requestKey: number
+}) {
   const map = useMap()
-  const hasFlownRef = useRef(false)
+  const flownKeyRef = useRef<number | null>(null)
 
   useEffect(() => {
-    if (location && !hasFlownRef.current) {
-      hasFlownRef.current = true
-      map.flyTo([location.lat, location.lng], 6, { duration: 1.5 })
-    }
-  }, [location, map])
+    if (!location || flownKeyRef.current === requestKey) return
+    flownKeyRef.current = requestKey
+    map.flyTo([location.lat, location.lng], 6, { duration: 1.5 })
+  }, [location, map, requestKey])
 
   return null
 }
@@ -152,11 +157,12 @@ type MapSectionProps = {
   mapStations: Station[]
   selectedStation: Station | null
   selectedFlyKey: number
+  locationFlyKey: number
   userLocation: { lat: number; lng: number } | null
   onStationClick: (station: Station) => void
 }
 
-export default function MapSection({ mapStations, selectedStation, selectedFlyKey, userLocation, onStationClick }: MapSectionProps) {
+export default function MapSection({ mapStations, selectedStation, selectedFlyKey, locationFlyKey, userLocation, onStationClick }: MapSectionProps) {
   return (
     <MapContainer
       center={DEFAULT_CENTER}
@@ -184,7 +190,7 @@ export default function MapSection({ mapStations, selectedStation, selectedFlyKe
         longitude={selectedStation?.geo_long ?? null}
         requestKey={selectedFlyKey}
       />
-      <FlyToUserLocation location={userLocation} />
+      <FlyToUserLocation location={userLocation} requestKey={locationFlyKey} />
     </MapContainer>
   )
 }

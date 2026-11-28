@@ -115,6 +115,10 @@ describe('parseCookies', () => {
   it('returns empty for missing cookie', () => {
     expect(parseCookies({ headers: {} })).toEqual({})
   })
+
+  it('does not throw on a malformed percent escape', () => {
+    expect(parseCookies({ headers: { cookie: 'token=%ZZ' } })).toEqual({ token: '%ZZ' })
+  })
 })
 
 describe('isPrivateIpv4', () => {
@@ -160,5 +164,18 @@ describe('isPrivateIp', () => {
 
   it('returns false for non-IP strings', () => {
     expect(isPrivateIp('not-an-ip')).toBe(false)
+  })
+
+  it.each([
+    '::ffff:127.0.0.1',
+    '::ffff:169.254.169.254',
+    '::ffff:10.0.0.1',
+    '[::1]',
+  ])('blocks non-global IPv6 form %s', (ip) => {
+    expect(isPrivateIp(ip)).toBe(true)
+  })
+
+  it('allows globally routed IPv6', () => {
+    expect(isPrivateIp('2001:4860:4860::8888')).toBe(false)
   })
 })

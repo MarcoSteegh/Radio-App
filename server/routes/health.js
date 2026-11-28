@@ -1,7 +1,7 @@
 import { pool } from '../db.js'
 import { getRecentEntries, calcAvailability, calcP95, SLA_TARGET } from '../middleware/sla.js'
 
-export function createHealthRoute() {
+export function createHealthRoute(appVersion = '0.0.0') {
   async function getHealth(_req, res) {
     const start = Date.now()
     try {
@@ -18,6 +18,7 @@ export function createHealthRoute() {
       res.json({
         ok: true,
         status,
+        version: appVersion,
         db_available: true,
         db_latency_ms: dbLatencyMs,
         uptime_seconds: Math.floor(process.uptime()),
@@ -31,6 +32,7 @@ export function createHealthRoute() {
       res.json({
         ok: true,
         status: 'degraded',
+        version: appVersion,
         db_available: false,
         db_latency_ms: null,
         uptime_seconds: Math.floor(process.uptime()),
@@ -43,5 +45,22 @@ export function createHealthRoute() {
     }
   }
 
-  return { getHealth }
+  // Liveness (/api/health) stays 200 so orchestrators can still see the
+  // process; readiness (/api/readyz) fails hard when dependencies are down so
+  // load balancers do not send traffic to a server that cannot serve it.
+  async function getReadiness(_req, res) {
+    try {
+      await pool.query('SELECT 1')
+      res.status(200).json({ ok: true, status: 'ready', version: appVersion })
+    } catch {
+      res.status(503).json({
+        ok: false,
+        status: 'not_ready',
+        version: appVersion,
+        reason: 'db_unavailable',
+      })
+    }
+  }
+
+  return { getHealth, getReadiness }
 }

@@ -1,6 +1,7 @@
 import { defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 import { VitePWA } from 'vite-plugin-pwa'
+import { OSM_TILE_URL_PATTERN } from './src/lib/pwaPatterns'
 
 // https://vite.dev/config/
 export default defineConfig({
@@ -37,9 +38,13 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
+        // Serve the precached shell for offline navigations, but never turn a
+        // failed API call into an HTML document.
+        navigateFallback: '/offline.html',
+        navigateFallbackDenylist: [/^\/api\//],
         runtimeCaching: [
           {
-            urlPattern: /^https:\/\/tile\.openstreetmap\.org\/.*/i,
+            urlPattern: OSM_TILE_URL_PATTERN,
             handler: 'CacheFirst',
             options: {
               cacheName: 'osm-tiles',

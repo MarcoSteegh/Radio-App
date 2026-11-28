@@ -17,33 +17,33 @@ describe('createRateLimiter', () => {
     return res
   }
 
-  it('calls next when under limit', () => {
+  it('calls next when under limit', async () => {
     const stateMap = new Map()
     const middleware = createRateLimiter({ stateMap, windowMs: 60000, maxRequests: 5, errorMessage: 'rate limited' })
     const next = vi.fn()
-    middleware(mockReq(), mockRes(), next)
+    await middleware(mockReq(), mockRes(), next)
     expect(next).toHaveBeenCalledOnce()
   })
 
-  it('returns 429 when over limit', () => {
+  it('returns 429 when over limit', async () => {
     const stateMap = new Map()
     const middleware = createRateLimiter({ stateMap, windowMs: 60000, maxRequests: 2, errorMessage: 'too many' })
     const next = vi.fn()
-    middleware(mockReq(), mockRes(), next)
-    middleware(mockReq(), mockRes(), next)
+    await middleware(mockReq(), mockRes(), next)
+    await middleware(mockReq(), mockRes(), next)
     const res = mockRes()
-    middleware(mockReq(), res, next)
+    await middleware(mockReq(), res, next)
     expect(res._status).toBe(429)
     expect(res._body).toEqual({ code: 'RATE_LIMITED', message: 'too many' })
   })
 
-  it('resets after window expires', () => {
+  it('resets after window expires', async () => {
     const stateMap = new Map()
     const middleware = createRateLimiter({ stateMap, windowMs: 100, maxRequests: 1, errorMessage: 'rate limited' })
     const next = vi.fn()
-    middleware(mockReq(), mockRes(), next)
+    await middleware(mockReq(), mockRes(), next)
     const res = mockRes()
-    middleware(mockReq(), res, next)
+    await middleware(mockReq(), res, next)
     expect(res._status).toBe(429)
 
     // Advance time past window
@@ -51,20 +51,20 @@ describe('createRateLimiter', () => {
     entry.windowStart = Date.now() - 200
 
     const next2 = vi.fn()
-    middleware(mockReq(), mockRes(), next2)
+    await middleware(mockReq(), mockRes(), next2)
     expect(next2).toHaveBeenCalled()
   })
 
-  it('ignores x-forwarded-for unless explicitly trusted', () => {
+  it('ignores x-forwarded-for unless explicitly trusted', async () => {
     const stateMap = new Map()
     const middleware = createRateLimiter({ stateMap, windowMs: 60000, maxRequests: 5, errorMessage: 'rate limited' })
-    middleware(mockReq('203.0.113.10', { 'x-forwarded-for': '1.2.3.4' }), mockRes(), vi.fn())
+    await middleware(mockReq('203.0.113.10', { 'x-forwarded-for': '1.2.3.4' }), mockRes(), vi.fn())
 
     expect(stateMap.has('203.0.113.10')).toBe(true)
     expect(stateMap.has('1.2.3.4')).toBe(false)
   })
 
-  it('uses the first forwarded-for entry when trust is enabled', () => {
+  it('uses the first forwarded-for entry when trust is enabled', async () => {
     const stateMap = new Map()
     const middleware = createRateLimiter({
       stateMap,
@@ -73,13 +73,13 @@ describe('createRateLimiter', () => {
       errorMessage: 'rate limited',
       trustForwardedFor: true,
     })
-    middleware(mockReq('203.0.113.10', { 'x-forwarded-for': '1.2.3.4, 5.6.7.8' }), mockRes(), vi.fn())
+    await middleware(mockReq('203.0.113.10', { 'x-forwarded-for': '1.2.3.4, 5.6.7.8' }), mockRes(), vi.fn())
 
     expect(stateMap.has('1.2.3.4')).toBe(true)
     expect(stateMap.has('203.0.113.10')).toBe(false)
   })
 
-  it('supports a custom client identifier factory', () => {
+  it('supports a custom client identifier factory', async () => {
     const stateMap = new Map()
     const middleware = createRateLimiter({
       stateMap,
@@ -89,12 +89,12 @@ describe('createRateLimiter', () => {
     })
     const req = { ip: '127.0.0.1', headers: {}, apiKey: 'api-key-42' }
 
-    middleware(req, mockRes(), vi.fn())
+    await middleware(req, mockRes(), vi.fn())
 
     expect(stateMap.has('api-key-42')).toBe(true)
   })
 
-  it('uses a custom 429 body for the audio proxy', () => {
+  it('uses a custom 429 body for the audio proxy', async () => {
     const middleware = createRateLimiter({
       stateMap: new Map(),
       windowMs: 60000,
@@ -102,33 +102,33 @@ describe('createRateLimiter', () => {
       errorMessage: 'Too many audio proxy requests.',
       errorBody: { error: 'Too many audio proxy requests.' },
     })
-    middleware(mockReq(), mockRes(), vi.fn())
+    await middleware(mockReq(), mockRes(), vi.fn())
     const res = mockRes()
-    middleware(mockReq(), res, vi.fn())
+    await middleware(mockReq(), res, vi.fn())
 
     expect(res._status).toBe(429)
     expect(res._body).toEqual({ error: 'Too many audio proxy requests.' })
   })
 
-  it('supports a function for the custom 429 body', () => {
+  it('supports a function for the custom 429 body', async () => {
     const middleware = createRateLimiter({
       stateMap: new Map(),
       windowMs: 60000,
       maxRequests: 1,
       errorResponse: ({ clientId }) => ({ error: `slow down ${clientId}` }),
     })
-    middleware(mockReq(), mockRes(), vi.fn())
+    await middleware(mockReq(), mockRes(), vi.fn())
     const res = mockRes()
-    middleware(mockReq(), res, vi.fn())
+    await middleware(mockReq(), res, vi.fn())
 
     expect(res._body).toEqual({ error: 'slow down 127.0.0.1' })
   })
 
-  it('cleans up expired entries deterministically', () => {
+  it('cleans up expired entries deterministically', async () => {
     const stateMap = new Map([['stale', { count: 9, windowStart: Date.now() - 1000 }]])
     const middleware = createRateLimiter({ stateMap, windowMs: 100, maxRequests: 5, errorMessage: 'rate limited' })
 
-    middleware(mockReq(), mockRes(), vi.fn())
+    await middleware(mockReq(), mockRes(), vi.fn())
 
     expect(stateMap.has('stale')).toBe(false)
     expect(stateMap.has('127.0.0.1')).toBe(true)
@@ -161,7 +161,7 @@ describe('audio proxy shared rate limiter', () => {
     return route.stack[0].handle
   }
 
-  it('uses the injected shared limiter and ignores spoofed forwarded-for by default', () => {
+  it('uses the injected shared limiter and ignores spoofed forwarded-for by default', async () => {
     const stateMap = new Map()
     const limiter = createRateLimiter({
       stateMap,
@@ -174,20 +174,20 @@ describe('audio proxy shared rate limiter', () => {
     const req = audioReq()
 
     const firstNext = vi.fn()
-    enforceRateLimit(req, mockRes(), firstNext)
+    await enforceRateLimit(req, mockRes(), firstNext)
     expect(firstNext).toHaveBeenCalledOnce()
     expect(stateMap.has('10.0.0.1')).toBe(true)
     expect(stateMap.has('1.2.3.4')).toBe(false)
 
     const res = mockRes()
     const secondNext = vi.fn()
-    enforceRateLimit(req, res, secondNext)
+    await enforceRateLimit(req, res, secondNext)
     expect(secondNext).not.toHaveBeenCalled()
     expect(res._status).toBe(429)
     expect(res._body).toEqual({ error: 'Too many audio proxy requests.' })
   })
 
-  it('keys the injected limiter by forwarded-for only when configured', () => {
+  it('keys the injected limiter by forwarded-for only when configured', async () => {
     const stateMap = new Map()
     const limiter = createRateLimiter({
       stateMap,
@@ -197,7 +197,7 @@ describe('audio proxy shared rate limiter', () => {
     })
     const enforceRateLimit = firstHandler(createAudioProxy({ limiter }))
 
-    enforceRateLimit(audioReq(), mockRes(), vi.fn())
+    await enforceRateLimit(audioReq(), mockRes(), vi.fn())
 
     expect(stateMap.has('1.2.3.4')).toBe(true)
     expect(stateMap.has('10.0.0.1')).toBe(false)

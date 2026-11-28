@@ -18,7 +18,12 @@ services:
       retries: 10
 
   api:
-    build: .
+    build:
+      context: .
+      args:
+        VITE_API_BASE_URL: /api
+        VITE_OBSERVABILITY_ENABLED: ${VITE_OBSERVABILITY_ENABLED:-true}
+        VITE_SENTRY_DSN: ${VITE_SENTRY_DSN:-}
     ports:
       - '3000:3000'
     environment:
@@ -36,11 +41,26 @@ services:
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD}
       ADMIN_TOKEN_SECRET: ${ADMIN_TOKEN_SECRET:?Set ADMIN_TOKEN_SECRET}
       ADMIN_COOKIE_SECURE: 'true'
+      # Server-side Sentry; the browser DSN is a build arg above.
       SENTRY_DSN: ${SENTRY_DSN:-}
-      VITE_OBSERVABILITY_ENABLED: ${VITE_OBSERVABILITY_ENABLED:-true}
+      # Optional shared rate-limit state for multi-instance deploys.
+      # Set RATE_LIMIT_STORE=redis and install ioredis to enable.
+      RATE_LIMIT_STORE: ${RATE_LIMIT_STORE:-memory}
+      REDIS_URL: ${REDIS_URL:-}
     depends_on:
       db:
         condition: service_healthy
 
+  # Optional: enable in compose with `--profile shared-state` when running
+  # more than one API replica (RATE_LIMIT_STORE=redis, REDIS_URL=redis://redis:6379).
+  redis:
+    image: redis:7-alpine
+    profiles: ['shared-state']
+    ports:
+      - '127.0.0.1:6379:6379'
+    volumes:
+      - redis_data:/data
+
 volumes:
   db_data:
+  redis_data:

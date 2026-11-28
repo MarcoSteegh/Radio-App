@@ -121,10 +121,11 @@ export default function FilterCombobox({ label, value, options, allLabel, onChan
         setActiveIndex(availableOptions.length - 1)
         break
       case 'Enter':
-      case ' ':
         event.preventDefault()
         selectOption(availableOptions[activeIndex >= 0 ? activeIndex : firstMatchIndex].value)
         break
+      // Space stays a normal character in an editable combobox so multi-word
+      // searches ("New York") can be typed; Enter commits the active option.
     }
   }
 

@@ -44,6 +44,7 @@ function App() {
   })
   const [selectedStation, setSelectedStation] = useState<Station | null>(null)
   const [selectedFlyKey, setSelectedFlyKey] = useState(0)
+  const [locationFlyKey, setLocationFlyKey] = useState(0)
   const [{ country: countryFilter, language: languageFilter, tag: tagFilter }, setFilters] = useState(readStoredFilters)
   const [showAdmin, setShowAdmin] = useState(false)
   const [showSubmit, setShowSubmit] = useState(false)
@@ -71,7 +72,12 @@ function App() {
   const { isCastAvailable, isCasting, castDeviceName, castError, isCastLoading, isAudioPlaying, setIsAudioPlaying, connectGoogleHome, castToStation, refreshCastSession, setCastVolume, castPause, castPlay } = useCast(selectedStation)
   const isCastActive = Boolean(castDeviceName)
   const { offlineUntilById, activeOfflineCount, offlineStations, markStationOffline, markStationHealthy, resetOfflineStations } = useOfflineStations(stations, favoritesById)
-  const handleSleepTimerExpire = useCallback(() => setIsAudioPlaying(false), [setIsAudioPlaying])
+  // The sleep timer must stop Cast as well as local audio: Cast keeps playing
+  // on the TV even after the browser's <audio> element has been paused.
+  const handleSleepTimerExpire = useCallback(() => {
+    setIsAudioPlaying(false)
+    if (isCastActive) castPause()
+  }, [castPause, isCastActive, setIsAudioPlaying])
   const { sleepEndsAt, activateSleepTimer } = useSleepTimer(handleSleepTimerExpire)
   const { recentlyPlayed, addToRecentlyPlayed } = useRecentlyPlayed()
 
@@ -171,7 +177,7 @@ function App() {
     [showToast, t],
   )
 
-  const { audioRef, volume, setVolume: setLocalVolume, isBuffering, autoPlayBlocked, playStation, onAudioPlaying, onAudioPauseLike, onAudioError, onAudioWaiting, onAudioCanPlayThrough, ensureAudioContext } = useAudio(selectedStation, {
+  const { audioRef, volume, setVolume: setLocalVolume, isBuffering, autoPlayBlocked, playStation, activeRequestRef, onAudioPlaying, onAudioPauseLike, onAudioError, onAudioWaiting, onAudioCanPlayThrough, ensureAudioContext } = useAudio(selectedStation, {
     onStationOffline,
     onFallbackExhausted,
     onFallbackTriggered,
@@ -201,16 +207,20 @@ function App() {
   useEffect(() => { playStationRef.current = startPlayback }, [startPlayback])
 
   const onAudioCanPlay = useCallback(() => {
-    if (!selectedStation) return
-    markStationHealthy(selectedStation)
+    // Media events come from one shared <audio> element. A late `canplay` from
+    // the previous source must not clear the offline mark of the station we
+    // just failed over from; use the station of the current play request.
+    const station = activeRequestRef.current?.station ?? selectedStation
+    if (!station) return
+    markStationHealthy(station)
     const failed = lastFailedStationRef.current
-    if (failed) {
+    if (failed && failed.uuid === station.stationuuid) {
       const msg = `${t('error.recovery')} ${failed.name}.`
       setRecoveryMessage(msg)
       showToast(msg, 'success')
       lastFailedStationRef.current = null
     }
-  }, [markStationHealthy, selectedStation, showToast, t])
+  }, [activeRequestRef, markStationHealthy, selectedStation, showToast, t])
 
   const onSelectStation = useCallback(
     (station: Station) => {
@@ -338,6 +348,13 @@ function App() {
     void loadStations(query.trim())
   }, [loadStations, query])
 
+  // Each explicit "Mijn locatie" click gets its own fly-to request; a repeated
+  // fix at the same coordinates should still recenter the map.
+  const locateUserWithFly = useCallback(() => {
+    setLocationFlyKey((key) => key + 1)
+    locateUser()
+  }, [locateUser])
+
   const toggleTheme = useCallback(() => setTheme((value) => (value === 'dark' ? 'light' : 'dark')), [])
   const openSubmit = useCallback(() => setShowSubmit(true), [])
   const toggleAdmin = useCallback(() => setShowAdmin((value) => !value), [])
@@ -391,6 +408,20 @@ function App() {
     pendingAutoPlayRef.current = null
     startPlayback(selectedStation)
   }, [audioRef, error, isCastActive, selectedStation, startPlayback])
+
+  // Deep links can also change while the app is open (back/forward buttons).
+  useEffect(() => {
+    const onPopState = () => {
+      const requestedId = new URLSearchParams(window.location.search).get('station')
+      if (!requestedId) return
+      const station = stations.find((item) => item.stationuuid === requestedId)
+      if (!station || station.stationuuid === activeRequestRef.current?.station.stationuuid) return
+      onSelectStation(station)
+    }
+
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+  }, [activeRequestRef, onSelectStation, stations])
 
   const effectiveFallbackMessage = fallbackMessage ?? (dataStatus === 'fallback' ? t('status.fallbackData') : null)
 
@@ -449,7 +480,7 @@ function App() {
           onClearSearch={clearSearch}
           onResetFilters={resetFilters}
           onResetOfflineStations={resetOfflineStations}
-          onLocateUser={locateUser}
+          onLocateUser={locateUserWithFly}
           onConnectBluetooth={connectBluetooth}
           onConnectGoogleHome={connectGoogleHomeWithToast}
           onRefreshCastSession={refreshCastSessionWithToast}
@@ -468,6 +499,7 @@ function App() {
             mapStations={filteredMapStations}
             selectedStation={selectedStation}
             selectedFlyKey={selectedFlyKey}
+            locationFlyKey={locationFlyKey}
             userLocation={userLocation}
             onStationClick={onSelectStation}
           />

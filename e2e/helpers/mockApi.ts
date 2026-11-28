@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test'
+import type { Page, Route } from '@playwright/test'
 import { playableStations, type StationFixture } from '../fixtures/stations'
 
 type MockApiOptions = {
@@ -27,56 +27,46 @@ const SILENT_WAV = (() => {
   return buffer
 })()
 
+function filterStations(list: StationFixture[], term: string): StationFixture[] {
+  const q = term.trim().toLowerCase()
+  if (!q) return list
+  return list.filter(
+    (s) => s.name.toLowerCase().includes(q) || s.tags.toLowerCase().includes(q),
+  )
+}
+
+async function fulfillJson(route: Route, body: unknown) {
+  await route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify(body),
+  })
+}
+
 export async function mockRadioBrowserApi(page: Page, options: MockApiOptions = {}) {
   const stations = options.stations ?? playableStations
   const searchResults = options.searchResults ?? stations
 
-  await page.route('**/api/stations/search**', async (route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify(searchResults),
-    })
-  })
-
-  await page.route('**/api/stations/geo**', async (route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify(stations),
-    })
-  })
-
-  await page.route('**/api/stations/geo-count**', async (route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({ count: stations.length }),
-    })
-  })
-
+  // Playwright uses the LAST matching route. Register the catch-all first so
+  // /search, /geo and /geo-count really exercise their dedicated handlers.
   await page.route('**/api/stations**', async (route) => {
     const url = new URL(route.request().url())
     const q = url.searchParams.get('q') ?? url.searchParams.get('name') ?? ''
+    await fulfillJson(route, q ? filterStations(stations, q) : stations)
+  })
 
-    if (q) {
-      const filtered = searchResults.filter(
-        (s) =>
-          s.name.toLowerCase().includes(q.toLowerCase()) ||
-          s.tags.toLowerCase().includes(q.toLowerCase()),
-      )
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify(filtered),
-      })
-    } else {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify(stations),
-      })
-    }
+  await page.route('**/api/stations/search**', async (route) => {
+    const url = new URL(route.request().url())
+    const q = url.searchParams.get('q') ?? url.searchParams.get('name') ?? ''
+    await fulfillJson(route, filterStations(searchResults, q))
+  })
+
+  await page.route('**/api/stations/geo-count**', async (route) => {
+    await fulfillJson(route, { count: stations.length })
+  })
+
+  await page.route('**/api/stations/geo**', async (route) => {
+    await fulfillJson(route, stations)
   })
 
   await page.route('**/api/stations/by-url**', async (route) => {
@@ -176,25 +166,17 @@ export async function mockStationOffline(page: Page, stationUuid: string) {
     const url = new URL(route.request().url())
     const q = url.searchParams.get('q') ?? url.searchParams.get('name') ?? ''
 
-    let responseStations = [...playableStations]
+    // Clone before changing `lastcheckok`: the fixture is shared between
+    // tests, and mutating it leaks offline state into later specs.
+    const responseStations = filterStations(
+      playableStations.map((station) => ({ ...station })),
+      q,
+    ).map((station) =>
+      station.stationuuid === stationUuid
+        ? { ...station, lastcheckok: 0 }
+        : station,
+    )
 
-    if (q) {
-      responseStations = responseStations.filter(
-        (s) =>
-          s.name.toLowerCase().includes(q.toLowerCase()) ||
-          s.tags.toLowerCase().includes(q.toLowerCase()),
-      )
-    }
-
-    const station = responseStations.find((s) => s.stationuuid === stationUuid)
-    if (station) {
-      station.lastcheckok = 0
-    }
-
-    await route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify(responseStations),
-    })
+    await fulfillJson(route, responseStations)
   })
 }

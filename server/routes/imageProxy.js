@@ -1,9 +1,9 @@
-import dns from 'node:dns/promises'
-import net from 'node:net'
-import { sendApiError, normalizeText, isPrivateIp } from '../middleware/helpers.js'
+import { sendApiError, normalizeText } from '../middleware/helpers.js'
+import { resolveSafeTarget, requestPinned } from '../middleware/safeTarget.js'
 
 const IMAGE_PROXY_BLOCK_LOG_TTL_MS = 60000
 const MAX_IMAGE_REDIRECTS = 3
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024
 const ALLOWED_IMAGE_TYPES = new Set([
   'image/png',
   'image/jpeg',
@@ -63,72 +63,38 @@ export function createImageProxy({
     return false
   }
 
+  const cacheMaxAge = `public, max-age=${Math.max(0, Math.floor(cacheTtlMs / 1000))}`
+
   async function validateImageProxyTarget(targetUrl) {
-    const hostname = targetUrl.hostname.toLowerCase()
-
-    if (hostname === 'localhost' || hostname.endsWith('.localhost')) {
-      return { ok: false, code: 'TARGET_FORBIDDEN', message: 'Localhost targets are not allowed.' }
-    }
-
-    if (!isHostAllowedByAllowlist(hostname)) {
+    if (!isHostAllowedByAllowlist(targetUrl.hostname.toLowerCase())) {
       return { ok: false, code: 'TARGET_FORBIDDEN', message: 'Target hostname is not allowed.' }
     }
-
-    const ipFamily = net.isIP(hostname)
-    if (ipFamily > 0) {
-      if (isPrivateIp(hostname)) {
-        return { ok: false, code: 'TARGET_FORBIDDEN', message: 'Private network targets are not allowed.' }
-      }
-      return { ok: true }
-    }
-
-    const resolvedIps = new Set()
-    try {
-      const ipv4 = await dns.resolve4(hostname)
-      for (const ip of ipv4) resolvedIps.add(ip)
-    } catch {
-      // Ignore; IPv6 resolve may still succeed.
-    }
-
-    try {
-      const ipv6 = await dns.resolve6(hostname)
-      for (const ip of ipv6) resolvedIps.add(ip)
-    } catch {
-      // Ignore; IPv4 resolve may have succeeded.
-    }
-
-    if (resolvedIps.size === 0) {
-      return { ok: false, code: 'TARGET_UNRESOLVED', message: 'Target hostname could not be resolved.' }
-    }
-
-    for (const ip of resolvedIps) {
-      if (isPrivateIp(ip)) {
-        return { ok: false, code: 'TARGET_FORBIDDEN', message: 'Private network targets are not allowed.' }
-      }
-    }
-
-    return { ok: true }
+    return resolveSafeTarget(targetUrl.hostname)
   }
 
-  async function fetchValidatedImage(targetUrl, signal) {
+  async function fetchValidatedImage(targetUrl) {
     let currentUrl = targetUrl
 
     for (let hop = 0; hop <= MAX_IMAGE_REDIRECTS; hop += 1) {
-      const validation = await validateImageProxyTarget(currentUrl)
-      if (!validation.ok) {
-        logBlockedImageProxyTarget(currentUrl, validation.code)
-        return { error: { status: 403, code: validation.code, message: validation.message } }
+      // Re-resolve every hop and pin the connection to the validated address.
+      const pin = await validateImageProxyTarget(currentUrl)
+      if (!pin.ok) {
+        logBlockedImageProxyTarget(currentUrl, pin.code)
+        return { error: { status: pin.code === 'TARGET_UNRESOLVED' ? 502 : 403, code: pin.code, message: pin.message } }
       }
 
-      const response = await fetch(currentUrl, {
-        signal,
-        redirect: 'manual',
-        headers: {
-          'User-Agent': 'WorldRadioExplorer/1.0',
-        },
-      })
+      let response
+      try {
+        response = await requestPinned(currentUrl, pin, {
+          headers: { 'User-Agent': 'WorldRadioExplorer/1.0' },
+          timeoutMs: 7000,
+          maxBytes: MAX_IMAGE_BYTES,
+        })
+      } catch {
+        return { error: { status: 502, code: 'UPSTREAM_ERROR', message: 'Failed to fetch image from upstream.' } }
+      }
 
-      const location = response.headers.get('location')
+      const location = response.headers.location
       if (response.status >= 300 && response.status < 400 && location) {
         if (hop === MAX_IMAGE_REDIRECTS) {
           return {
@@ -142,7 +108,7 @@ export function createImageProxy({
 
         let nextUrl
         try {
-          nextUrl = new URL(location, currentUrl)
+          nextUrl = new URL(Array.isArray(location) ? location[0] : location, currentUrl)
         } catch {
           return {
             error: { status: 502, code: 'INVALID_REDIRECT', message: 'Invalid redirect target.' },
@@ -171,31 +137,6 @@ export function createImageProxy({
     }
   }
 
-  function evictExpiredImageCache(now) {
-    for (const [key, value] of imageProxyCache.entries()) {
-      if (value.expiresAt <= now) {
-        imageProxyCache.delete(key)
-      }
-    }
-  }
-
-  function enforceImageCacheLimit(maxItems) {
-    if (imageProxyCache.size <= maxItems) {
-      return
-    }
-
-    const entries = Array.from(imageProxyCache.entries())
-      .sort((a, b) => a[1].cachedAt - b[1].cachedAt)
-
-    while (imageProxyCache.size > maxItems && entries.length > 0) {
-      const next = entries.shift()
-      if (!next) {
-        break
-      }
-      imageProxyCache.delete(next[0])
-    }
-  }
-
   async function handleImageProxy(req, res) {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : ''
     if (!rawUrl) {
@@ -218,65 +159,54 @@ export function createImageProxy({
 
     const now = Date.now()
 
-    evictExpiredImageCache(now)
-
-    const cachedImage = imageProxyCache.get(targetUrl.toString())
-    if (cachedImage && cachedImage.expiresAt > now) {
+    const cachedImage = imageProxyCache.get(targetUrl.toString(), now)
+    if (cachedImage) {
       res.setHeader('Content-Type', cachedImage.contentType)
-      res.setHeader('Cache-Control', 'public, max-age=3600')
+      res.setHeader('Cache-Control', cacheMaxAge)
       res.setHeader('X-Image-Cache', 'HIT')
       res.status(200).send(cachedImage.buffer)
       return
     }
 
-    const controller = new AbortController()
-    const timeoutId = setTimeout(() => controller.abort(), 7000)
-
     try {
-      const fetched = await fetchValidatedImage(targetUrl, controller.signal)
+      const fetched = await fetchValidatedImage(targetUrl)
       if (fetched.error) {
         sendApiError(res, fetched.error.status, fetched.error.code, fetched.error.message)
         return
       }
 
       const response = fetched.response
-      if (!response.ok) {
+      if (response.status < 200 || response.status >= 300) {
         sendApiError(res, 502, 'UPSTREAM_ERROR', `Image upstream responded with ${response.status}.`)
         return
       }
 
-      const contentType = response.headers.get('content-type') ?? ''
+      const contentType = String(response.headers['content-type'] ?? '')
       const normalizedContentType = contentType.split(';')[0].trim().toLowerCase()
       if (!ALLOWED_IMAGE_TYPES.has(normalizedContentType)) {
         sendApiError(res, 415, 'UNSUPPORTED_MEDIA_TYPE', 'Upstream resource is not a supported raster image.')
         return
       }
 
-      const contentLength = Number(response.headers.get('content-length') ?? '0')
-      if (Number.isFinite(contentLength) && contentLength > 5 * 1024 * 1024) {
+      // requestPinned enforces MAX_IMAGE_BYTES while streaming, so the body is
+      // already bounded regardless of what Content-Length claimed (or omitted).
+      const buffer = response.body
+      if (buffer.length > MAX_IMAGE_BYTES) {
         sendApiError(res, 413, 'PAYLOAD_TOO_LARGE', 'Image is too large.')
         return
       }
 
-      const body = await response.arrayBuffer()
-      const buffer = Buffer.from(body)
-
       imageProxyCache.set(targetUrl.toString(), {
         buffer,
         contentType,
-        cachedAt: now,
-        expiresAt: now + cacheTtlMs,
-      })
-      enforceImageCacheLimit(cacheMaxItems)
+      }, now)
 
       res.setHeader('Content-Type', contentType)
-      res.setHeader('Cache-Control', 'public, max-age=3600')
+      res.setHeader('Cache-Control', cacheMaxAge)
       res.setHeader('X-Image-Cache', 'MISS')
       res.status(200).send(buffer)
     } catch {
       sendApiError(res, 502, 'UPSTREAM_ERROR', 'Failed to fetch image from upstream.')
-    } finally {
-      clearTimeout(timeoutId)
     }
   }
 

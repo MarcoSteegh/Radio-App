@@ -7,10 +7,12 @@ import { fileURLToPath } from 'node:url'
 import { pool } from './db.js'
 import { createCorsMiddleware } from './middleware/cors.js'
 import { createRateLimiter } from './middleware/rateLimit.js'
+import { createRateLimitStoreFromEnv } from './middleware/rateLimitStore.js'
 import { createSLAMiddleware } from './middleware/sla.js'
 import { createServiceKeyMiddleware } from './middleware/serviceKey.js'
 import { createAuthService } from './middleware/auth.js'
 import { createImageProxy } from './routes/imageProxy.js'
+import { createImageCache } from './routes/imageCache.js'
 import { createStationRoutes } from './routes/stations.js'
 import { createSubmissionRoutes, createAdminSubmissionRoutes } from './routes/submissions.js'
 import { createObservabilityRoutes, createAdminObservabilityRoutes } from './routes/observability.js'
@@ -22,6 +24,15 @@ import { createSecurityHeadersMiddleware } from './middleware/securityHeaders.js
 import { sendApiError, parseEnvFlag } from './middleware/helpers.js'
 import { runMigrations } from './migrate.js'
 
+// Read from package.json directly so the version is correct regardless of
+// whether the server was started through an npm script.
+const APP_VERSION = (() => {
+  try {
+    return JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
+  } catch {
+    return '0.0.0'
+  }
+})()
 const SENTRY_DSN = process.env.SENTRY_DSN
 if (SENTRY_DSN) {
   Sentry.init({
@@ -96,6 +107,9 @@ function assertProductionConfig() {
   if (ADMIN_COOKIE_SECURE !== 'true') {
     throw new Error('ADMIN_COOKIE_SECURE must be true in production.')
   }
+  if (parseEnvFlag(SKIP_MIGRATIONS_FOR_SMOKE_TEST)) {
+    throw new Error('SKIP_MIGRATIONS_FOR_SMOKE_TEST is forbidden in production; migrations must run before traffic.')
+  }
 }
 
 assertProductionConfig()
@@ -126,13 +140,17 @@ app.use(express.json({ limit: '2mb' }))
 app.use(createSLAMiddleware())
 
 // ─── Shared State ───────────────────────────────────────────────────────────
-const submissionRateState = new Map()
-const imageProxyRateState = new Map()
-const observabilityRateState = new Map()
-const imageProxyCache = new Map()
+// Rate limiting and caches are process-local by default. Set
+// RATE_LIMIT_STORE=redis + REDIS_URL so all instances share one limiter state
+// when running more than one API replica.
+const rateLimitStore = await createRateLimitStoreFromEnv()
+
+// Block-log de-duplication is best-effort and stays process-local.
 const imageProxyBlockedLogState = new Map()
-const adminLoginRateState = new Map()
-const audioProxyRateState = new Map()
+const imageProxyCache = createImageCache({
+  ttlMs: Math.max(30000, Number(IMAGE_PROXY_CACHE_TTL_MS) || 600000),
+  maxItems: Math.max(50, Number(IMAGE_PROXY_CACHE_MAX_ITEMS) || 500),
+})
 const imageProxyAllowedHosts = IMAGE_PROXY_ALLOWED_HOSTS
   .split(',')
   .map((item) => item.trim().toLowerCase())
@@ -152,7 +170,7 @@ const authService = createAuthService({
 
 // ─── Rate Limiters ──────────────────────────────────────────────────────────
 const enforceSubmissionRateLimit = createRateLimiter({
-  stateMap: submissionRateState,
+  store: rateLimitStore,
   windowMs: Math.max(1000, Number(SUBMISSION_RATE_LIMIT_WINDOW_MS) || 60000),
   maxRequests: Math.max(1, Number(SUBMISSION_RATE_LIMIT_MAX) || 5),
   errorMessage: 'Too many submissions. Please try again later.',
@@ -160,15 +178,17 @@ const enforceSubmissionRateLimit = createRateLimiter({
 })
 
 const enforceImageProxyRateLimit = createRateLimiter({
-  stateMap: imageProxyRateState,
+  store: rateLimitStore,
   windowMs: Math.max(1000, Number(IMAGE_PROXY_RATE_LIMIT_WINDOW_MS) || 60000),
   maxRequests: Math.max(1, Number(IMAGE_PROXY_RATE_LIMIT_MAX) || 120),
   errorMessage: 'Too many image proxy requests. Please try again later.',
   trustForwardedFor,
+  // A proxy without a working limiter is an open SSRF/bandwidth relay.
+  failOpen: false,
 })
 
 const enforceObservabilityRateLimit = createRateLimiter({
-  stateMap: observabilityRateState,
+  store: rateLimitStore,
   windowMs: 60000,
   maxRequests: 240,
   errorMessage: 'Too many observability events. Please try again later.',
@@ -176,20 +196,23 @@ const enforceObservabilityRateLimit = createRateLimiter({
 })
 
 const enforceAdminLoginRateLimit = createRateLimiter({
-  stateMap: adminLoginRateState,
+  store: rateLimitStore,
   windowMs: 60000,
   maxRequests: 10,
   errorMessage: 'Too many login attempts. Please try again later.',
   trustForwardedFor,
+  failOpen: false,
 })
 
 const enforceAudioProxyRateLimit = createRateLimiter({
-  stateMap: audioProxyRateState,
+  store: rateLimitStore,
   windowMs: Math.max(1000, Number(AUDIO_PROXY_RATE_LIMIT_WINDOW_MS) || 60000),
   maxRequests: Math.max(1, Number(AUDIO_PROXY_RATE_LIMIT_MAX) || 30),
   errorMessage: 'Too many audio proxy requests.',
   errorBody: { error: 'Too many audio proxy requests.' },
   trustForwardedFor,
+  // Same reasoning as the image proxy: no store means no relay.
+  failOpen: false,
 })
 
 const requireServiceKey = createServiceKeyMiddleware(SERVICE_KEY)
@@ -200,7 +223,7 @@ const submissionRoutes = createSubmissionRoutes({ trustForwardedFor })
 const adminSubmissionRoutes = createAdminSubmissionRoutes({ trustForwardedFor })
 const observabilityRoutes = createObservabilityRoutes()
 const adminObservabilityRoutes = createAdminObservabilityRoutes()
-const healthRoute = createHealthRoute()
+const healthRoute = createHealthRoute(APP_VERSION)
 const adminAuthRoutes = createAdminAuthRoutes(authService)
 const bulkUpsertRoute = createBulkUpsertRoute()
 const imageProxy = createImageProxy({
@@ -213,6 +236,7 @@ const imageProxy = createImageProxy({
 
 // ─── Health ─────────────────────────────────────────────────────────────────
 app.get('/api/health', healthRoute.getHealth)
+app.get('/api/readyz', healthRoute.getReadiness)
 
 // ─── Observability Ingest ───────────────────────────────────────────────────
 app.post('/api/observability/events', enforceObservabilityRateLimit, observabilityRoutes.ingestEvent)

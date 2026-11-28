@@ -132,17 +132,23 @@ const DEFAULT_TIMEOUT_MS = 8000
 const GEO_TIMEOUT_MS = 12000
 const MAX_GET_RETRIES = 2
 
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? 'http://localhost:3000/api'
+// Express serves the SPA and the API from one origin. A relative base keeps
+// same-origin requests (and CSP connect-src 'self') intact in Docker; Vite's
+// dev proxy forwards /api to localhost:3000 during development. Only set
+// VITE_API_BASE_URL to an absolute URL for a genuinely separate API host.
+const API_BASE_URL = ((import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim() || '/api')
+  .replace(/\/+$/, '')
 
 function buildUrl(path: string, query?: Record<string, string | number | undefined>) {
-  const url = new URL(`${API_BASE_URL}${path}`)
-  if (query) {
-    for (const [key, value] of Object.entries(query)) {
-      if (value === undefined) continue
-      url.searchParams.set(key, String(value))
-    }
+  const url = `${API_BASE_URL}${path}`
+  if (!query) return url
+
+  const search = new URLSearchParams()
+  for (const [key, value] of Object.entries(query)) {
+    if (value !== undefined) search.set(key, String(value))
   }
-  return url.toString()
+  const queryString = search.toString()
+  return queryString ? `${url}?${queryString}` : url
 }
 
 function shouldIncludeCredentials(path: string): boolean {

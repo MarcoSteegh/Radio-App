@@ -9,7 +9,9 @@ export function createAdminAuthRoutes(authService) {
 
     const body = req.body ?? {}
     const username = normalizeText(body.username, 120)
-    const password = normalizeText(body.password, 200)
+    // Bound the request body, but do not truncate below the configured secret:
+    // verifyCredentials() compares SHA-256 digests, so long passwords stay exact.
+    const password = normalizeText(body.password, 1024)
 
     if (!username || !password) {
       sendApiError(res, 400, 'INVALID_PAYLOAD', 'username and password are required.')

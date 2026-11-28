@@ -2,6 +2,17 @@ import { memo, useState, useCallback } from 'react'
 import type { ChangeEvent, RefObject } from 'react'
 import type { Station, Toast } from '../types/station'
 import { useI18n } from '../lib/useI18n'
+import {
+  CloseIcon,
+  LoadingIcon,
+  PauseIcon,
+  PlayIcon,
+  StarFilledIcon,
+  StarOutlineIcon,
+  VolumeHighIcon,
+  VolumeLowIcon,
+  VolumeMuteIcon,
+} from './Icons'
 
 type PlayerSectionProps = {
   selectedStation: Station | null
@@ -125,7 +136,7 @@ function PlayerSection({
         <div className={`toast toast-${toast.tone}`} role="status" aria-live="polite">
           <span>{toast.text}</span>
           <button type="button" className="toast-close" onClick={onDismissToast} aria-label={t('player.dismissToast')}>
-            x
+            <CloseIcon size={14} />
           </button>
         </div>
       ) : null}
@@ -210,12 +221,12 @@ function PlayerSection({
               disabled={showConnecting}
               aria-label={showConnecting ? t('player.connecting') : isAudioPlaying ? t('player.pause') : t('player.play')}
             >
-              {showConnecting ? '◌' : isAudioPlaying ? '⏸' : '▶'}
+              {showConnecting ? <LoadingIcon size={20} /> : isAudioPlaying ? <PauseIcon size={20} /> : <PlayIcon size={20} />}
             </button>
 
             <div className="volume-row">
               <span className="volume-label" aria-hidden="true">
-                {volume === 0 ? '🔇' : volume < 0.5 ? '🔉' : '🔊'}
+                {volume === 0 ? <VolumeMuteIcon /> : volume < 0.5 ? <VolumeLowIcon /> : <VolumeHighIcon />}
               </span>
               <label htmlFor="volume-slider" className="sr-only">{t('player.volume')}</label>
               <input
@@ -280,7 +291,7 @@ function PlayerSection({
                       ? t('player.favoriteRemoveFor', { name: station.name })
                       : t('player.favoriteAddFor', { name: station.name })}
                   >
-                    {favoriteIdSet.has(station.stationuuid) ? '★' : '☆'}
+                    {favoriteIdSet.has(station.stationuuid) ? <StarFilledIcon size={14} /> : <StarOutlineIcon size={14} />}
                   </button>
                 </div>
               ))}

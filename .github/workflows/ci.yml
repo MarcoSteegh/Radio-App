@@ -17,7 +17,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '20.19'
           cache: 'npm'
 
       - name: Install dependencies
@@ -32,8 +32,25 @@ jobs:
       - name: Run build
         run: npm run build
 
+      - name: Verify bundled API base is same-origin
+        run: |
+          if grep -R "http://localhost:3000/api" dist/assets -q; then
+            echo "The production bundle still points at localhost:3000/api"
+            exit 1
+          fi
+
       - name: Install Playwright browsers
         run: npx playwright install --with-deps chromium
 
       - name: Run e2e tests
         run: npm run test:e2e
+
+      - name: Upload Playwright artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results-e2e/
+          retention-days: 7

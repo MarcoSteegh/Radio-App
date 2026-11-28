@@ -108,6 +108,7 @@ function renderMap(stations: Station[]) {
       mapStations={stations}
       selectedStation={null}
       selectedFlyKey={0}
+      locationFlyKey={0}
       userLocation={null}
       onStationClick={vi.fn()}
     />,
@@ -137,6 +138,7 @@ describe('MapSection cluster lifecycle', () => {
         mapStations={[second]}
         selectedStation={null}
         selectedFlyKey={0}
+        locationFlyKey={0}
         userLocation={null}
         onStationClick={vi.fn()}
       />,
@@ -149,5 +151,35 @@ describe('MapSection cluster lifecycle', () => {
 
     unmount()
     expect(mocks.map.removeLayer).toHaveBeenCalledWith(mocks.cluster)
+  })
+
+  it('recenters on every explicit locate request, even when coordinates are unchanged', () => {
+    const location = { lat: 52.37, lng: 4.9 }
+    const { rerender } = render(
+      <MapSection
+        mapStations={[]}
+        selectedStation={null}
+        selectedFlyKey={0}
+        locationFlyKey={0}
+        userLocation={location}
+        onStationClick={vi.fn()}
+      />,
+    )
+
+    expect(mocks.map.flyTo).toHaveBeenCalledWith([52.37, 4.9], 6, { duration: 1.5 })
+
+    // A second "Mijn locatie" click produces a new request key.
+    rerender(
+      <MapSection
+        mapStations={[]}
+        selectedStation={null}
+        selectedFlyKey={0}
+        locationFlyKey={1}
+        userLocation={location}
+        onStationClick={vi.fn()}
+      />,
+    )
+
+    expect(mocks.map.flyTo).toHaveBeenCalledTimes(2)
   })
 })

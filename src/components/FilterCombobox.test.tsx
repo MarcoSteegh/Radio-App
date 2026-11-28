@@ -47,7 +47,7 @@ describe('FilterCombobox', () => {
     }
   })
 
-  it('supports arrow wrapping, Home/End, Enter and Space selection', () => {
+  it('supports arrow wrapping, Home/End and Enter selection while Space stays text input', () => {
     const { onChange } = renderCombobox()
     const { trigger, input } = openCombobox()
     const [allOption, firstOption, lastOption] = screen.getAllByRole('option')
@@ -77,6 +77,9 @@ describe('FilterCombobox', () => {
     const search = screen.getByRole('combobox', { name: 'Land' })
     fireEvent.keyDown(search, { key: 'End' })
     fireEvent.keyDown(search, { key: ' ' })
+    // Space is a search character ("New..."), not a commit key.
+    expect(onChange).toHaveBeenCalledTimes(1)
+    fireEvent.keyDown(search, { key: 'Enter' })
     expect(onChange).toHaveBeenLastCalledWith('Duitsland')
   })
 

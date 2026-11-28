@@ -109,6 +109,28 @@ function errorResponse(status: number, body: unknown = {}): FetchResponseLike {
   return { ok: false, status, json: async () => body }
 }
 
+describe('API base URL', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('uses a same-origin relative /api base when VITE_API_BASE_URL is unset', async () => {
+    vi.stubEnv('VITE_API_BASE_URL', '')
+    vi.resetModules()
+    const { fetchStations: fetchWithoutBase } = await import('./apiClient')
+
+    const fetchMock = vi.fn().mockResolvedValue(okResponse([]))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await fetchWithoutBase({ term: 'jazz', offset: 0, limit: 5 })
+
+    const url = fetchMock.mock.calls[0][0] as string
+    expect(url).toMatch(/^\/api\/stations\/search\?/)
+    expect(url).not.toContain('localhost')
+    vi.unstubAllEnvs()
+  })
+})
+
 // ---------------------------------------------------------------------------
 // Retry policy – GET requests (idempotent)
 // ---------------------------------------------------------------------------

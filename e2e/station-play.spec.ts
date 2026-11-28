@@ -15,8 +15,7 @@ test.describe('Station playback', () => {
 
     const audio = page.locator('audio')
     await expect(audio).toHaveCount(1)
-    const src = await audio.getAttribute('src')
-    expect(src).toContain('stream.example.com')
+    await expect(audio).toHaveAttribute('src', /stream\.example\.com/)
   })
 
   test('selected station is visually highlighted', async ({ page }) => {
@@ -35,8 +34,7 @@ test.describe('Station playback', () => {
     await expect(page.locator('.now-playing h2')).toHaveText('Pop BE')
 
     const audio = page.locator('audio')
-    const src = await audio.getAttribute('src')
-    expect(src).toContain('pop')
+    await expect(audio).toHaveAttribute('src', /pop/)
   })
 
   test('station metadata shows language and tags', async ({ page }) => {
@@ -56,7 +54,7 @@ test.describe('Station playback', () => {
     await audio.dispatchEvent('error')
 
     await expect(page.locator('text=stations tijdelijk verborgen wegens streamfouten')).toBeVisible({ timeout: 5000 })
-    await expect(page.locator('text=Tijdelijk offline')).toBeVisible()
+    await expect(page.getByRole('button', { name: /Tijdelijk offline/ })).toBeVisible()
   })
 
   test('offline station can be restored via Check offline opnieuw', async ({ page }) => {
@@ -67,10 +65,10 @@ test.describe('Station playback', () => {
     await audio.dispatchEvent('error')
     await audio.dispatchEvent('error')
 
-    await expect(page.locator('text=Tijdelijk offline')).toBeVisible({ timeout: 5000 })
+    await expect(page.getByRole('button', { name: /Tijdelijk offline/ })).toBeVisible({ timeout: 5000 })
 
     await page.locator('button:has-text("Check offline opnieuw")').click()
 
-    await expect(page.locator('text=Tijdelijk offline')).not.toBeVisible({ timeout: 5000 })
+    await expect(page.getByRole('button', { name: /Tijdelijk offline/ })).not.toBeVisible({ timeout: 5000 })
   })
 })

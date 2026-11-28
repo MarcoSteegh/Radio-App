@@ -4,15 +4,45 @@ import { dirname, join } from 'path'
 import { pool } from './db.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
+const MIGRATION_LOCK_NAME = 'radio_app:schema_migrations'
+const MIGRATION_LOCK_TIMEOUT_SECONDS = 60
 
-async function getAppliedMigrations() {
-  await pool.query(`
+/**
+ * MySQL advisory locks are scoped to a single connection. Run `work` on one
+ * checked-out connection so GET_LOCK and RELEASE_LOCK always apply to the same
+ * session; pool.query() could hop connections between statements.
+ */
+export async function withMigrationLock(pool, work) {
+  const connection = await pool.getConnection()
+  try {
+    const [rows] = await connection.query(
+      'SELECT GET_LOCK(?, ?) AS acquired',
+      [MIGRATION_LOCK_NAME, MIGRATION_LOCK_TIMEOUT_SECONDS],
+    )
+    const acquired = Number(rows?.[0]?.acquired) === 1
+    if (!acquired) {
+      console.log('[migrate] Another instance is running migrations; skipping.')
+      return undefined
+    }
+
+    try {
+      return await work(connection)
+    } finally {
+      await connection.query('SELECT RELEASE_LOCK(?)', [MIGRATION_LOCK_NAME])
+    }
+  } finally {
+    connection.release()
+  }
+}
+
+async function getAppliedMigrations(connection) {
+  await connection.query(`
     CREATE TABLE IF NOT EXISTS schema_migrations (
       version VARCHAR(50) NOT NULL PRIMARY KEY,
       applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `)
-  const [rows] = await pool.query('SELECT version FROM schema_migrations ORDER BY version')
+  const [rows] = await connection.query('SELECT version FROM schema_migrations ORDER BY version')
   return new Set(rows.map((r) => r.version))
 }
 
@@ -30,8 +60,8 @@ async function loadMigrations() {
   return migrations
 }
 
-export async function runMigrations() {
-  const applied = await getAppliedMigrations()
+async function migrateOnConnection(connection) {
+  const applied = await getAppliedMigrations(connection)
   const migrations = await loadMigrations()
 
   let ran = 0
@@ -41,9 +71,9 @@ export async function runMigrations() {
     console.log(`[migrate] Running ${migration.name}...`)
     const statements = Array.isArray(migration.up) ? migration.up : [migration.up]
     for (const sql of statements) {
-      await pool.query(sql)
+      await connection.query(sql)
     }
-    await pool.query(
+    await connection.query(
       'INSERT INTO schema_migrations (version) VALUES (?)',
       [migration.name],
     )
@@ -55,4 +85,8 @@ export async function runMigrations() {
   } else {
     console.log('[migrate] Database is up to date')
   }
+}
+
+export async function runMigrations() {
+  await withMigrationLock(pool, migrateOnConnection)
 }

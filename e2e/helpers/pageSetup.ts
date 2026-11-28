@@ -2,11 +2,17 @@ import { expect, type Page } from '@playwright/test'
 import { mockAllApis } from './mockApi'
 
 /** Start every e2e test from a mocked, deterministic Dutch app. */
-export async function setupE2ePage(page: Page) {
+export async function setupE2ePage(
+  page: Page,
+  beforeGoto?: (page: Page) => Promise<void>,
+) {
   await page.addInitScript(() => {
     window.localStorage.setItem('radio-locale', 'nl')
   })
   await mockAllApis(page)
+  // Extra routes must be registered before goto, otherwise assets requested
+  // during the initial render (e.g. map tiles) escape the mock.
+  if (beforeGoto) await beforeGoto(page)
   await page.goto('/')
 }
 

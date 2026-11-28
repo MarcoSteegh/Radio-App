@@ -13,6 +13,19 @@ export function createAuthService({
 }) {
   const revokedAdminTokens = new Map()
 
+  // Hash both sides once: timingSafeEqual on equal-length digests avoids both
+  // the old 256-byte truncation (two long passwords could compare equal after
+  // being cut off) and any plaintext comparison. SHA-256 is used for a constant-
+  // time equality check against an env secret, not for password storage; a
+  // salted KDF is only needed when credentials are persisted in a database.
+  function digest(value) {
+    return crypto.createHash('sha256').update(value, 'utf8').digest()
+  }
+
+  const configuredUsernameHash = typeof adminUsername === 'string' ? digest(adminUsername) : null
+  const configuredPasswordHash =
+    typeof adminPassword === 'string' && adminPassword ? digest(adminPassword) : null
+
   function cleanupRevokedAdminTokens(now) {
     for (const [signature, expiresAt] of revokedAdminTokens.entries()) {
       if (expiresAt <= now) {
@@ -176,22 +189,13 @@ export function createAuthService({
   }
 
   function verifyCredentials(username, password) {
-    const MAX_USERNAME_LEN = 256
-    const MAX_PASSWORD_LEN = 256
+    if (!configuredUsernameHash || !configuredPasswordHash) return false
+    if (typeof username !== 'string' || typeof password !== 'string') return false
 
-    const usernameBuf = Buffer.alloc(MAX_USERNAME_LEN)
-    const adminUsernameBuf = Buffer.alloc(MAX_USERNAME_LEN)
-    Buffer.from(username).copy(usernameBuf)
-    Buffer.from(adminUsername).copy(adminUsernameBuf)
-
-    const passwordBuf = Buffer.alloc(MAX_PASSWORD_LEN)
-    const adminPasswordBuf = Buffer.alloc(MAX_PASSWORD_LEN)
-    Buffer.from(password).copy(passwordBuf)
-    Buffer.from(adminPassword).copy(adminPasswordBuf)
-
-    const usernameMatch = crypto.timingSafeEqual(usernameBuf, adminUsernameBuf)
-    const passwordMatch = crypto.timingSafeEqual(passwordBuf, adminPasswordBuf)
-
+    // Compute both comparisons before combining them so a wrong username does
+    // not short-circuit the password check and leak which field was wrong.
+    const usernameMatch = crypto.timingSafeEqual(digest(username), configuredUsernameHash)
+    const passwordMatch = crypto.timingSafeEqual(digest(password), configuredPasswordHash)
     return usernameMatch && passwordMatch
   }
 

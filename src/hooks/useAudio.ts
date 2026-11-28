@@ -27,6 +27,11 @@ export function useAudio(
   const playStartTrackedIdRef = useRef<string | null>(null)
   const play3MinTimerRef = useRef<number | null>(null)
   const requestedStationRef = useRef<Station | null>(null)
+  // Every playStation() call gets a unique id. Late media events and a late
+  // play() rejection belong to the request that was active when they started,
+  // not to whichever station happens to be selected by the time they arrive.
+  const requestIdRef = useRef(0)
+  const activeRequestRef = useRef<{ id: number; station: Station } | null>(null)
   const selectedStationRef = useRef(selectedStation)
   const optionsRef = useRef(options)
   const errorTimestampsRef = useRef<number[]>([])
@@ -73,15 +78,25 @@ export function useAudio(
     }
   }, [])
 
+  // Once a MediaElementAudioSourceNode is connected, audio.volume is applied
+  // before the GainNode. Setting both to `v` multiplies the attenuation (e.g.
+  // 0.4 * 0.4 = 0.16). Keep the element at unity and control only the graph,
+  // or control only the element when no graph exists.
+  const applyVolume = useCallback((value: number) => {
+    const audio = audioRef.current
+    if (sourceConnectedRef.current && gainNodeRef.current) {
+      if (audio && audio.volume !== 1) audio.volume = 1
+      gainNodeRef.current.gain.value = value
+    } else if (audio && audio.volume !== value) {
+      audio.volume = value
+    }
+  }, [])
+
   const setVolume = useCallback((v: number) => {
     volumeRef.current = v
     setVolumeState(v)
-    if (gainNodeRef.current) {
-      gainNodeRef.current.gain.value = v
-    }
-    const audio = audioRef.current
-    if (audio) audio.volume = v
-  }, [])
+    applyVolume(v)
+  }, [applyVolume])
 
   const clearPlay3MinTimer = useCallback(() => {
     if (play3MinTimerRef.current !== null) {
@@ -103,17 +118,13 @@ export function useAudio(
       optionsRef.current.setIsAudioPlaying(true)
     }
     ensureAudioContext()
-    const audio = audioRef.current
-    if (audio && audio.volume !== volumeRef.current) {
-      audio.volume = volumeRef.current
-    }
-    if (gainNodeRef.current) {
-      gainNodeRef.current.gain.value = volumeRef.current
-    }
-    const current = selectedStationRef.current
+    applyVolume(volumeRef.current)
+    const current = activeRequestRef.current?.station ?? selectedStationRef.current
     if (!current) return
 
-    errorTimestampsRef.current = []
+    // Do not clear the error window here: a `playing` event can arrive between
+    // two genuine `error` events and would otherwise hide a failing stream.
+    // playStation() already starts a fresh window for every new request.
     if (fallbackTriggeredForRef.current === current.stationuuid) {
       fallbackTriggeredForRef.current = null
     }
@@ -129,7 +140,8 @@ export function useAudio(
 
     clearPlay3MinTimer()
     play3MinTimerRef.current = window.setTimeout(() => {
-      if (selectedStationRef.current?.stationuuid === stationId) {
+      const currentId = activeRequestRef.current?.station.stationuuid ?? selectedStationRef.current?.stationuuid
+      if (currentId === stationId) {
         trackEvent('play_3min', {
           stationuuid: stationId,
           country: current.country,
@@ -137,7 +149,7 @@ export function useAudio(
       }
       play3MinTimerRef.current = null
     }, 180000)
-  }, [clearPlay3MinTimer, ensureAudioContext])
+  }, [applyVolume, clearPlay3MinTimer, ensureAudioContext])
 
   const onAudioPauseLike = useCallback(() => {
     setIsBuffering(false)
@@ -156,7 +168,10 @@ export function useAudio(
   }, [])
 
   const onAudioError = useCallback(() => {
-    const current = requestedStationRef.current ?? selectedStationRef.current
+    // Changing src / calling load() or pause() aborts the previous load. The
+    // resulting MEDIA_ERR_ABORTED is a normal switch, not a dead station.
+    if (audioRef.current?.error?.code === 1) return
+    const current = activeRequestRef.current?.station ?? requestedStationRef.current ?? selectedStationRef.current
     if (!current) return
 
     const now = Date.now()
@@ -173,6 +188,8 @@ export function useAudio(
   }, [])
 
   const playStation = useCallback((station: Station) => {
+    const requestId = ++requestIdRef.current
+    activeRequestRef.current = { id: requestId, station }
     requestedStationRef.current = station
     errorTimestampsRef.current = []
     fallbackTriggeredForRef.current = null
@@ -202,14 +219,17 @@ export function useAudio(
     didManualPlayRef.current = true
     audio.pause()
     audio.src = `/api/audio-proxy?url=${encodeURIComponent(station.url_resolved)}`
-    audio.volume = volumeRef.current
 
     ensureAudioContext()
+    applyVolume(volumeRef.current)
 
     audio.load()
     const playPromise = audio.play()
     if (playPromise && typeof playPromise.catch === 'function') {
       void playPromise.catch((err: unknown) => {
+        // A rejected play() from a station we already switched away from must
+        // not show the autoplay prompt for the new station.
+        if (requestId !== requestIdRef.current) return
         didManualPlayRef.current = false
         if (!optionsRef.current.isCastActive) {
           optionsRef.current.setIsAudioPlaying(false)
@@ -219,7 +239,7 @@ export function useAudio(
         }
       })
     }
-  }, [ensureAudioContext])
+  }, [applyVolume, ensureAudioContext])
 
   useEffect(() => {
     if (!('mediaSession' in navigator)) return
@@ -252,6 +272,7 @@ export function useAudio(
     isBuffering,
     autoPlayBlocked,
     requestedStationRef,
+    activeRequestRef,
     onAudioPlaying,
     onAudioPauseLike,
     onAudioError,

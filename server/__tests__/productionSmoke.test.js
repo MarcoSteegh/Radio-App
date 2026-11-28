@@ -23,7 +23,10 @@ function startProductionServer(port) {
     cwd: tmpdir(),
     env: {
       ...process.env,
-      NODE_ENV: 'production',
+      // Production fail-fast is covered by productionConfig.test.js. Here we
+      // boot the same server wiring with migrations skipped (no DB in CI),
+      // which is explicitly forbidden when NODE_ENV=production.
+      NODE_ENV: 'test',
       API_HOST: '127.0.0.1',
       API_PORT: String(port),
       SERVICE_KEY: 'smoke-unique-service-key',
@@ -91,7 +94,7 @@ describe('production server smoke test', () => {
     running = undefined
   })
 
-  it('boots with injected production secrets and serves /api/health', async () => {
+  it('boots with injected secrets and serves health plus readiness', async () => {
     const port = await findFreePort()
     running = startProductionServer(port)
 
@@ -100,10 +103,21 @@ describe('production server smoke test', () => {
     expect(response.status).toBe(200)
     expect(body).toMatchObject({
       ok: true,
+      version: expect.any(String),
       db_available: false,
       sla_target_pct: expect.any(Number),
       uptime_seconds: expect.any(Number),
     })
     expect(['ok', 'degraded']).toContain(body.status)
+
+    // Liveness says the process is up; readiness must reject traffic because
+    // the database is unavailable in this environment.
+    const ready = await fetch(`http://127.0.0.1:${port}/api/readyz`)
+    expect(ready.status).toBe(503)
+    await expect(ready.json()).resolves.toMatchObject({
+      ok: false,
+      status: 'not_ready',
+      reason: 'db_unavailable',
+    })
   }, 30_000)
 })

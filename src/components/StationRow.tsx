@@ -1,5 +1,6 @@
 import { memo } from 'react'
 import OfflineCountdown from './OfflineCountdown'
+import { RestoreIcon, StarFilledIcon, StarOutlineIcon } from './Icons'
 import { useI18n } from '../lib/useI18n'
 import type { Station } from '../types/station'
 
@@ -57,7 +58,7 @@ function StationRow({
             ? t('player.favoriteRemoveFor', { name: station.name })
             : t('player.favoriteAddFor', { name: station.name })}
         >
-          {isFavorite ? '★' : '☆'}
+          {isFavorite ? <StarFilledIcon size={14} /> : <StarOutlineIcon size={14} />}
         </button>
       ) : null}
       {onRestore ? (
@@ -67,7 +68,7 @@ function StationRow({
           onClick={onRestore}
           aria-label={t('list.restoreFor', { name: station.name })}
         >
-          ↺
+          <RestoreIcon size={14} />
         </button>
       ) : null}
     </div>

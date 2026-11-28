@@ -1,4 +1,4 @@
-import { memo } from 'react'
+import { memo, useState, useRef, useEffect, useCallback } from 'react'
 import type { FormEvent } from 'react'
 import { useI18n } from '../lib/useI18n'
 import type { Locale } from '../lib/i18n'
@@ -86,6 +86,41 @@ function FilterPanel({
   onLocaleChange,
 }: FilterPanelProps) {
   const { t } = useI18n()
+  const [isConnectionsOpen, setIsConnectionsOpen] = useState(false)
+  const connectionsMenuRef = useRef<HTMLDivElement | null>(null)
+  const connectionsButtonRef = useRef<HTMLButtonElement | null>(null)
+
+  const closeConnectionsMenu = useCallback(() => setIsConnectionsOpen(false), [])
+
+  // Dismiss the connections menu on outside click or Escape.
+  useEffect(() => {
+    if (!isConnectionsOpen) return
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        setIsConnectionsOpen(false)
+        connectionsButtonRef.current?.focus()
+      }
+    }
+    function onPointerDown(event: PointerEvent) {
+      if (!connectionsMenuRef.current?.contains(event.target as Node)) {
+        setIsConnectionsOpen(false)
+      }
+    }
+    document.addEventListener('keydown', onKeyDown)
+    document.addEventListener('pointerdown', onPointerDown)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('pointerdown', onPointerDown)
+    }
+  }, [isConnectionsOpen])
+
+  // Count live connections only. A failed cast is an error (already shown in
+  // the status stack), not an active connection worth a badge.
+  const activeConnectionCount = [
+    Boolean(bluetoothDeviceName),
+    Boolean(castDeviceName && !castError),
+  ].filter(Boolean).length
+
   return (
     <>
       <div className="brand-panel">
@@ -138,50 +173,90 @@ function FilterPanel({
         <p id="search-help" className="helper subtle">
           {t('search.help')}
         </p>
+
+        {/* Primary actions stay visible; device connections and admin live in a
+            menu so the header no longer shows nine buttons at once. */}
         <div className="toolbar-row">
           <div className="toolbar-group">
             <button type="button" className="secondary-btn" disabled={isLocating} onClick={onLocateUser}>
               {isLocating ? t('nav.locationing') : t('nav.location')}
             </button>
-            <button type="button" className="secondary-btn" disabled={isBluetoothConnecting} onClick={onConnectBluetooth}>
-              {isBluetoothConnecting ? t('nav.bluetoothConnecting') : t('nav.bluetooth')}
-            </button>
-            <button type="button" className="secondary-btn" disabled={isCasting} onClick={onConnectGoogleHome}>
-              {isCasting ? t('nav.googleHomeConnecting') : t('nav.googleHome')}
-            </button>
-            {castError && castDeviceName === null ? (
-              <button type="button" className="secondary-btn" disabled={isCastLoading} onClick={onRefreshCastSession}>
-                {isCastLoading ? t('nav.castRefreshing') : t('nav.cast')}
+            <div className="connections-menu" ref={connectionsMenuRef}>
+              <button
+                type="button"
+                ref={connectionsButtonRef}
+                className="secondary-btn"
+                aria-haspopup="true"
+                aria-expanded={isConnectionsOpen}
+                aria-label={t(isConnectionsOpen ? 'nav.connectionsClose' : 'nav.connectionsOpen')}
+                onClick={() => setIsConnectionsOpen((open) => !open)}
+              >
+                {t('nav.connections')}
+                {activeConnectionCount > 0 ? <span className="menu-badge">{activeConnectionCount}</span> : null}
               </button>
-            ) : null}
+              {isConnectionsOpen ? (
+                <div className="connections-dropdown" role="group" aria-label={t('nav.connections')}>
+                  <button
+                    type="button"
+                    className="secondary-btn menu-item"
+                    disabled={isBluetoothConnecting}
+                    onClick={() => { onConnectBluetooth(); closeConnectionsMenu() }}
+                  >
+                    {isBluetoothConnecting ? t('nav.bluetoothConnecting') : t('nav.bluetooth')}
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary-btn menu-item"
+                    disabled={isCasting}
+                    onClick={() => { onConnectGoogleHome(); closeConnectionsMenu() }}
+                  >
+                    {isCasting ? t('nav.googleHomeConnecting') : t('nav.googleHome')}
+                  </button>
+                  {castError && castDeviceName === null ? (
+                    <button
+                      type="button"
+                        className="secondary-btn menu-item"
+                      disabled={isCastLoading}
+                      onClick={() => { onRefreshCastSession(); closeConnectionsMenu() }}
+                    >
+                      {isCastLoading ? t('nav.castRefreshing') : t('nav.cast')}
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="secondary-btn menu-item"
+                    onClick={() => { onShowSubmit(); closeConnectionsMenu() }}
+                  >
+                    {t('nav.submit')}
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary-btn menu-item"
+                    onClick={() => { onToggleAdmin(); closeConnectionsMenu() }}
+                  >
+                    {showAdmin ? t('nav.adminClose') : t('nav.admin')}
+                  </button>
+                </div>
+              ) : null}
+            </div>
           </div>
           <div className="toolbar-group">
-            <button type="button" className="secondary-btn" onClick={onShowSubmit}>
-              {t('nav.submit')}
+            <button type="button" className="secondary-btn" onClick={onResetFilters}>
+              {t('filter.reset')}
             </button>
-            <button type="button" className="secondary-btn" onClick={onToggleAdmin}>
-              {showAdmin ? t('nav.adminClose') : t('nav.admin')}
+            <button type="button" className="secondary-btn" onClick={onResetOfflineStations}>
+              {t('filter.resetOffline')}
             </button>
           </div>
         </div>
-        <div className="filter-actions">
-          <button type="button" className="secondary-btn" onClick={onResetFilters}>
-            {t('filter.reset')}
-          </button>
-          <button type="button" className="secondary-btn" onClick={onResetOfflineStations}>
-            {t('filter.resetOffline')}
-          </button>
-        </div>
+
+        {/* Problem statuses only: connection confirmations live inside the menu
+            badge; a location fix points to the Nearby list instead of printing
+            coordinates the user cannot use. */}
         <div className="status-stack">
           {locationError ? <p className="helper error-text">{locationError}</p> : null}
-          {userLocation ? (
-            <p className="helper">
-              {t('status.locating')} {userLocation.lat.toFixed(2)}, {userLocation.lng.toFixed(2)}
-            </p>
-          ) : null}
-          {bluetoothDeviceName ? <p className="helper">{t('status.bluetooth')} {bluetoothDeviceName}</p> : null}
+          {userLocation ? <p className="helper">{t('status.nearYou')}</p> : null}
           {bluetoothError ? <p className="helper error-text">{bluetoothError}</p> : null}
-          {castDeviceName ? <p className="helper">{t('status.googleHome')} {castDeviceName}</p> : null}
           {castError ? <p className="helper error-text">{castError}</p> : null}
           {isCastLoading && !isCastAvailable ? <p className="helper">{t('status.castInit')}</p> : null}
           {activeOfflineCount > 0 ? (

@@ -62,7 +62,7 @@ test.describe('Station search', () => {
     await expect(countryTrigger).toContainText('Belgium')
     const filteredCount = await stationListButtons(page).count()
 
-    await page.locator('.filter-actions button:has-text("Reset filters")').click()
+    await page.getByRole('button', { name: 'Reset filters', exact: true }).click()
 
     await expect(countryTrigger).toContainText('Alle landen')
     const restoredCount = await stationListButtons(page).count()

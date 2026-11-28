@@ -1,7 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import http from 'node:http'
 import { createImageProxy } from '../routes/imageProxy.js'
+import { createImageCache } from '../routes/imageCache.js'
 import { startValidatedStream } from '../routes/audioProxy.js'
+import { requestPinned } from '../middleware/safeTarget.js'
+
+// Keep the real resolver (so private redirects are really rejected) and stub
+// only the outbound request.
+vi.mock('../middleware/safeTarget.js', async (importOriginal) => {
+  const actual = await importOriginal()
+  return { ...actual, requestPinned: vi.fn() }
+})
 
 function createResponse() {
   return {
@@ -21,26 +30,16 @@ function createResponse() {
 }
 
 function createImageResponse({ status = 200, contentType = 'image/png', location = null } = {}) {
-  const body = Uint8Array.from([1, 2, 3, 4])
   return {
-    ok: status >= 200 && status < 300,
     status,
-    headers: {
-      get(name) {
-        const key = name.toLowerCase()
-        if (key === 'location') return location
-        if (key === 'content-type') return contentType
-        if (key === 'content-length') return String(body.length)
-        return null
-      },
-    },
-    arrayBuffer: vi.fn().mockResolvedValue(body.buffer),
+    headers: location ? { location } : { 'content-type': contentType },
+    body: Buffer.from([1, 2, 3, 4]),
   }
 }
 
 function createImageProxyInstance() {
   return createImageProxy({
-    imageProxyCache: new Map(),
+    imageProxyCache: createImageCache({ ttlMs: 600000, maxItems: 500 }),
     imageProxyBlockedLogState: new Map(),
     imageProxyAllowedHosts: [],
     cacheTtlMs: 600000,
@@ -59,22 +58,20 @@ describe('image proxy redirect hardening', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
+    requestPinned.mockReset()
   })
 
   it('blocks a redirect to a private IP before fetching the second hop', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(
+    requestPinned.mockResolvedValue(
       createImageResponse({ status: 302, location: 'http://127.0.0.1/admin' }),
     )
-    vi.stubGlobal('fetch', fetchMock)
 
     const proxy = createImageProxyInstance()
     const res = createResponse()
 
     await proxy.handleImageProxy({ query: { url: PUBLIC_IMAGE_URL } }, res)
 
-    // The old implementation used redirect: 'follow' and fetched the private target.
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-    expect(fetchMock.mock.calls[0][1]).toMatchObject({ redirect: 'manual' })
+    expect(requestPinned).toHaveBeenCalledTimes(1)
     expect(res.statusCode).toBe(403)
     expect(res.json).toHaveBeenCalledWith(
       expect.objectContaining({ code: 'TARGET_FORBIDDEN' }),
@@ -82,10 +79,9 @@ describe('image proxy redirect hardening', () => {
   })
 
   it('rejects SVG even when the upstream claims it is an image', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(
+    requestPinned.mockResolvedValue(
       createImageResponse({ contentType: 'image/svg+xml' }),
     )
-    vi.stubGlobal('fetch', fetchMock)
 
     const proxy = createImageProxyInstance()
     const res = createResponse()
@@ -99,21 +95,30 @@ describe('image proxy redirect hardening', () => {
   })
 
   it('stops after three redirects', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(
+    requestPinned.mockResolvedValue(
       createImageResponse({ status: 301, location: 'https://93.184.216.34/next' }),
     )
-    vi.stubGlobal('fetch', fetchMock)
 
     const proxy = createImageProxyInstance()
     const res = createResponse()
 
     await proxy.handleImageProxy({ query: { url: PUBLIC_IMAGE_URL } }, res)
 
-    expect(fetchMock).toHaveBeenCalledTimes(4)
+    expect(requestPinned).toHaveBeenCalledTimes(4)
     expect(res.statusCode).toBe(502)
     expect(res.json).toHaveBeenCalledWith(
       expect.objectContaining({ code: 'TOO_MANY_REDIRECTS' }),
     )
+  })
+
+  it('uses the configured cache TTL in Cache-Control instead of a hardcoded hour', async () => {
+    requestPinned.mockResolvedValue(createImageResponse())
+    const proxy = createImageProxyInstance()
+    const res = createResponse()
+
+    await proxy.handleImageProxy({ query: { url: PUBLIC_IMAGE_URL } }, res)
+
+    expect(res.headers['Cache-Control']).toBe('public, max-age=600')
   })
 })
 
@@ -143,5 +148,35 @@ describe('audio proxy redirect hardening', () => {
     expect(res.json).toHaveBeenCalledWith(
       expect.objectContaining({ error: expect.stringContaining('Private network') }),
     )
+  })
+
+  it('pins the connection to the validated address', async () => {
+    const getSpy = vi.spyOn(http, 'get').mockImplementation((_url, _options, callback) => {
+      const proxyRes = {
+        statusCode: 200,
+        headers: { 'content-type': 'audio/mpeg' },
+        on: vi.fn(),
+        pipe: vi.fn(),
+        destroy: vi.fn(),
+      }
+      callback(proxyRes)
+      return { on: vi.fn(), destroy: vi.fn() }
+    })
+
+    const res = {
+      ...createResponse(),
+      on: vi.fn(),
+      writeHead: vi.fn(),
+      end: vi.fn(),
+      writableEnded: false,
+    }
+
+    await startValidatedStream(new URL('http://93.184.216.34/stream'), { on: vi.fn() }, res)
+
+    const options = getSpy.mock.calls[0][1]
+    const lookup = options.lookup
+    const callback = vi.fn()
+    lookup('attacker.example', {}, callback)
+    expect(callback).toHaveBeenCalledWith(null, '93.184.216.34', 4)
   })
 })

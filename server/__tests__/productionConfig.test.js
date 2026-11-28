@@ -62,4 +62,18 @@ describe('production configuration fail-fast', () => {
     expect(result.status).toBe(1)
     expect(result.stderr).toContain('ADMIN_COOKIE_SECURE must be true in production')
   }, 20_000)
+
+  it('never allows skipping migrations in production', () => {
+    const result = runServer({
+      SERVICE_KEY: 'a-unique-random-service-key',
+      ADMIN_USERNAME: 'a-unique-random-user',
+      ADMIN_PASSWORD: 'a-unique-random-password',
+      ADMIN_TOKEN_SECRET: 'a-unique-random-token-secret-value',
+      MYSQL_PASSWORD: 'a-unique-random-db-password',
+      SKIP_MIGRATIONS_FOR_SMOKE_TEST: 'true',
+    })
+
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('SKIP_MIGRATIONS_FOR_SMOKE_TEST is forbidden in production')
+  }, 20_000)
 })

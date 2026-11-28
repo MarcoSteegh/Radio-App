@@ -5,7 +5,7 @@ export function createSecurityHeadersMiddleware() {
       "script-src 'self' 'unsafe-inline' https://www.gstatic.com",
       "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
       "font-src 'self' https://fonts.gstatic.com",
-      "img-src 'self' data: blob:",
+      "img-src 'self' data: blob: https://*.tile.openstreetmap.org",
       "media-src 'self' blob:",
       "connect-src 'self' https://de1.api.radio-browser.info https://*.ingest.sentry.io https://*.sentry.io",
       "frame-ancestors 'none'",
